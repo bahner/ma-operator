@@ -364,7 +364,7 @@ pub(crate) fn root_enter_refusal(content: &[u8]) -> Option<String> {
         return None;
     };
     match term_head(&items) {
-        Some(":deny") | Some(":error") => Some(
+        Some(":deny" | ":error") => Some(
             items
                 .get(1)
                 .and_then(cbor_text)
