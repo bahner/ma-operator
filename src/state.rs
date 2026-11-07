@@ -73,6 +73,8 @@ pub struct PendingEnter {
     pub cmd_id: Option<u64>,
     pub desired_runtime: String,
     pub desired_room: String,
+    /// Message id of the room `:enter` request, once it has been dispatched.
+    pub msg_id: Option<String>,
     pub issued_at_ms: f64,
     pub visible: bool,
 }
@@ -587,9 +589,21 @@ impl AppState {
             cmd_id: Some(cmd_id),
             desired_runtime,
             desired_room,
+            msg_id: None,
             issued_at_ms: now_ms(),
             visible: true,
         }));
+    }
+
+    /// Attach the dispatched message id to the current pending entry. The
+    /// callback runs before network dispatch, so an error reply can still be
+    /// matched to the entry that caused it.
+    pub fn bind_pending_enter_msg_id(&self, msg_id: String) {
+        self.pending_enter.update(|pending| {
+            if let Some(pending) = pending {
+                pending.msg_id = Some(msg_id);
+            }
+        });
     }
 
     pub fn clear_pending_enter(&self) {

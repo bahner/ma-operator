@@ -91,6 +91,10 @@ fn dispatch_reply(
         return;
     }
 
+    if handle_pending_enter_error(msg_id, &incoming, state) {
+        return;
+    }
+
     if handle_did_entry_reply(msg_id, &incoming, state, config) {
         return;
     }
@@ -217,6 +221,29 @@ pub(crate) struct DidEntryReply {
     pub(crate) nick: String,
 }
 
+/// A room may refuse an entry with `[:error, reason]`. That reply belongs to
+/// the entry request, not to a stale message: surface it and release the
+/// pending slot immediately instead of waiting for the timeout.
+fn handle_pending_enter_error(msg_id: &str, incoming: &IncomingMessage, state: &AppState) -> bool {
+    let Some(pending) = state.pending_enter.get_untracked() else {
+        return false;
+    };
+    if pending.msg_id.as_deref() != Some(msg_id) {
+        return false;
+    }
+    let (status, text) = classify_reply(&incoming.content, incoming.is_error, &incoming.display);
+    if !matches!(status, crate::core::CommandStatus::Error(_)) {
+        return false;
+    }
+    let reason = text.unwrap_or_else(|| incoming.display.clone());
+    state.clear_pending_enter();
+    if let Some(cmd_id) = pending.cmd_id {
+        state.resolve_command_by_id(cmd_id, crate::core::CommandStatus::Error(reason.clone()));
+    }
+    state.push_error(reason);
+    true
+}
+
 fn handle_did_entry_reply(
     msg_id: &str,
     incoming: &IncomingMessage,
@@ -327,6 +354,25 @@ fn map_text<'a>(entries: &'a [(ciborium::Value, ciborium::Value)], key: &str) ->
             .then(|| cbor_text(value))
             .flatten()
     })
+}
+
+/// Parse root's refusal of an `:enter`, `[:deny, reason]` or `[:error, reason]`.
+pub(crate) fn root_enter_refusal(content: &[u8]) -> Option<String> {
+    let ciborium::Value::Array(items) =
+        ciborium::de::from_reader::<ciborium::Value, _>(&mut &content[..]).ok()?
+    else {
+        return None;
+    };
+    match term_head(&items) {
+        Some(":deny") | Some(":error") => Some(
+            items
+                .get(1)
+                .and_then(cbor_text)
+                .unwrap_or("root refused entry")
+                .to_string(),
+        ),
+        _ => None,
+    }
 }
 
 /// Parse root's `:enter` redirect, `[:entrance, <room>]`, into the room
@@ -1025,6 +1071,44 @@ mod tests {
     }
 
     #[test]
+    fn pending_enter_error_is_surfaced_and_releases_the_entry_slot() {
+        let _owner = leptos::prelude::Owner::new();
+        let state = AppState::new();
+        let cmd_id = state.push_command(".enter did:ma:k51runtime#garden".to_string());
+        state.set_pending_enter(
+            cmd_id,
+            "did:ma:k51runtime".to_string(),
+            "did:ma:k51runtime#garden".to_string(),
+        );
+        state.bind_pending_enter_msg_id("entry-msg".to_string());
+
+        let mut incoming = incoming("did:ma:k51runtime#garden", "refused");
+        incoming.reply_to = Some("entry-msg".to_string());
+        let error = ciborium::Value::Array(vec![
+            ciborium::Value::Text(":error".to_string()),
+            ciborium::Value::Text("this room is not public".to_string()),
+        ]);
+        ciborium::ser::into_writer(&error, &mut incoming.content).unwrap();
+
+        assert!(handle_pending_enter_error("entry-msg", &incoming, &state));
+        assert!(state.pending_enter.get_untracked().is_none());
+        let status = state.entries.with_untracked(|entries| {
+            entries.iter().find_map(|entry| match entry {
+                crate::core::Entry::Command(command) if command.id == cmd_id => {
+                    Some(command.status.get_untracked())
+                }
+                _ => None,
+            })
+        });
+        assert_eq!(
+            status,
+            Some(crate::core::CommandStatus::Error(
+                "this room is not public".to_string()
+            ))
+        );
+    }
+
+    #[test]
     fn root_enter_reply_extracts_room_from_entrance_redirect() {
         let entrance = ciborium::Value::Array(vec![
             ciborium::Value::Text(":entrance".to_string()),
@@ -1044,6 +1128,10 @@ mod tests {
         let mut deny_content = Vec::new();
         ciborium::ser::into_writer(&deny, &mut deny_content).unwrap();
         assert!(root_enter_reply(&deny_content).is_none());
+        assert_eq!(
+            root_enter_refusal(&deny_content).as_deref(),
+            Some("root has no start room configured")
+        );
 
         let bad_room = ciborium::Value::Array(vec![
             ciborium::Value::Text(":entrance".to_string()),
@@ -1100,6 +1188,7 @@ mod tests {
             cmd_id: Some(cmd_id),
             desired_runtime: "did:ma:k51runtime".to_string(),
             desired_room: room.to_string(),
+            msg_id: None,
             issued_at_ms: 0.0,
             visible: true,
         }));
@@ -1300,6 +1389,7 @@ mod tests {
             cmd_id: Some(cmd_id),
             desired_runtime: "did:ma:k51target".to_string(),
             desired_room: room.to_string(),
+            msg_id: None,
             issued_at_ms: 0.0,
             visible: true,
         }));
@@ -1344,6 +1434,7 @@ mod tests {
             cmd_id: Some(second_cmd_id),
             desired_runtime: "did:ma:k51target".to_string(),
             desired_room: room.to_string(),
+            msg_id: None,
             issued_at_ms: 0.0,
             visible: true,
         }));

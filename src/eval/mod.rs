@@ -516,11 +516,20 @@ pub(crate) async fn enter_room(
     let send_result = match enter_kind {
         None => {
             let enter_args = did_enter_args(effective_nick, inventory);
-            transport::send_actor_message(room_actor, "enter", &enter_args).await
+            transport::send_actor_message_with_msg_id(room_actor, "enter", &enter_args, |msg_id| {
+                state.bind_pending_enter_msg_id(msg_id);
+            })
+            .await
         }
         Some(kind) => {
             let enter_args = build_enter_ctx(state, effective_nick, kind, &cfg);
-            transport::send_actor_message_vals(room_actor, "enter", &[enter_args]).await
+            transport::send_actor_message_vals_with_msg_id(
+                room_actor,
+                "enter",
+                &[enter_args],
+                |msg_id| state.bind_pending_enter_msg_id(msg_id),
+            )
+            .await
         }
     };
     if state.was_cancelled_since(cancel_epoch) {

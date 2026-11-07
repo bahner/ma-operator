@@ -129,9 +129,8 @@ fn crud_link_fetch_path(value: &str) -> Option<String> {
 // ── Room entry ─────────────────────────────────────────────────────────────
 
 /// Root `:enter` redirect for a bare-runtime `.enter`: resume direct room
-/// entry against the room root named. If the reply cannot be parsed, fall
-/// back to the bootstrap default room, `#concourse` (every lambda-ma world
-/// creates it — see lambda-ma's README.md).
+/// entry against the room root named. A refusal is terminal; the client must
+/// never invent a fallback room.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_root_enter_reply(
     entry_runtime: String,
@@ -143,8 +142,13 @@ pub(crate) fn handle_root_enter_reply(
     state: &AppState,
     config: RwSignal<OperatorConfig>,
 ) {
-    let room_actor = crate::inbox_poll::root_enter_reply(&incoming.content)
-        .unwrap_or_else(|| format!("{entry_runtime}#concourse"));
+    let Some(room_actor) = crate::inbox_poll::root_enter_reply(&incoming.content) else {
+        let reason = crate::inbox_poll::root_enter_refusal(&incoming.content)
+            .unwrap_or_else(|| "root did not return an entrance".to_string());
+        state.resolve_command_by_id(cmd_id, CommandStatus::Error(reason.clone()));
+        state.push_error(reason);
+        return;
+    };
     let state2 = state.clone();
     let cancel_epoch = state.cancel_epoch();
     spawn_local(async move {
