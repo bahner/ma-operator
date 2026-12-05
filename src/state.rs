@@ -56,7 +56,7 @@ pub struct SessionState {
     pub iroh_key: [u8; 32],
     pub ipns_secret_key: [u8; 32],
     pub did_signing_key: [u8; 32],
-    pub did_encryption_key: [u8; 32],
+    pub did_encryption_key: [u8; 64],
     pub sender_did: String,
     pub created_at: String,
 }
@@ -769,7 +769,7 @@ thread_local! {
     pub static SESSION_CRUD_INBOX: RefCell<Option<Inbox<Message>>> = const { RefCell::new(None) };
     pub static SESSION_LIVE_INBOX: RefCell<Option<Inbox<Message>>> = const { RefCell::new(None) };
     pub static SESSION_SIGNING_KEY: RefCell<Option<[u8; 32]>> = const { RefCell::new(None) };
-    pub static SESSION_ENCRYPTION_KEY: RefCell<Option<[u8; 32]>> = const { RefCell::new(None) };
+    pub static SESSION_ENCRYPTION_KEY: RefCell<Option<[u8; 64]>> = const { RefCell::new(None) };
     pub static SESSION_SENDER_DID: RefCell<Option<String>> = const { RefCell::new(None) };
     pub static SESSION_CREATED_AT: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Language preference chain for this session, e.g. `"nb_NO:en_GB:en"`.

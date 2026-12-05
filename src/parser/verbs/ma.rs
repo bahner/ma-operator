@@ -887,7 +887,7 @@ mod tests {
             iroh_key: [1; 32],
             ipns_secret_key: [2; 32],
             did_signing_key: [3; 32],
-            did_encryption_key: [4; 32],
+            did_encryption_key: [4; 64],
             sender_did: "did:ma:alice".to_string(),
             created_at: "2026-08-08T12:00:00Z".to_string(),
         }));

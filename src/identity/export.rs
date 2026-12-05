@@ -34,7 +34,7 @@ pub struct UnlockedIdentity {
     pub iroh_key: [u8; 32],
     pub ipns_secret_key: [u8; 32],
     pub did_signing_key: [u8; 32],
-    pub did_encryption_key: [u8; 32],
+    pub did_encryption_key: [u8; 64],
     /// Full bare DID, e.g. `"did:ma:k51qzi5…"`
     pub sender_did: String,
     /// ISO-8601 timestamp from when the bundle was first generated.
@@ -314,7 +314,7 @@ mod tests {
             "did_signing_key must not be all-zero"
         );
         assert_ne!(
-            id.did_encryption_key, [0u8; 32],
+            id.did_encryption_key, [0u8; 64],
             "did_encryption_key must not be all-zero"
         );
     }

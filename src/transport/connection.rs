@@ -59,7 +59,7 @@ pub async fn connect(
     iroh_key: [u8; 32],
     ipns_secret_key: [u8; 32],
     did_signing_key: [u8; 32],
-    did_encryption_key: [u8; 32],
+    did_encryption_key: [u8; 64],
     sender_did: String,
     created_at: String,
 ) -> Result<(), String> {
