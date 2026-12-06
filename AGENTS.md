@@ -72,7 +72,7 @@ parentage and ctx updates must continue to use the authoritative collection.
 | Build tool | Trunk |
 | Persistent store | IndexedDB via `web-sys` (through `OperatorConfig`) |
 | Editor | CodeMirror 6 via bundled shim (`www/editor.js`) |
-| IPFS reads | `@helia/verified-fetch` (public) or a local Kubo HTTP gateway (lazy, trusted) — see "IPFS gateway selection" |
+| IPFS reads | `@helia/verified-fetch` (public) or a trusted Kubo HTTP gateway, local or remote (lazy) — see "IPFS gateway selection" |
 | Transport | iroh QUIC (`ma-core` feature `iroh`) |
 | Identity | `did:ma:` — IPNS-rooted DIDs via `ma-core` |
 | Crypto | Ed25519 signing, X25519 encryption (inside `SecretBundle`) |
@@ -86,8 +86,8 @@ src/
   main.rs               — WASM entry, panic hook, Leptos mount
   app.rs                — top-level component; routes Landing ↔ Terminal
   state.rs              — AppState (RwSignal tree), ingest_mailbox_message
-  gateway.rs            — IPFS gateway mode (public vs local Kubo); see below
-  http.rs               — raw HTTP helpers (runtime status/ping, local gateway)
+  gateway.rs            — IPFS gateway mode (public vs trusted gateway); see below
+  http.rs               — raw HTTP helpers (runtime status/ping, trusted gateway)
   ipfs.rs               — IPFS/DID/IPNS retrieval; lazy verified-fetch or gateway
   config/
     mod.rs              — OperatorConfig: flat HashMap<String,String>, IndexedDB CRUD
@@ -179,8 +179,9 @@ Makefile
       house handoff is specified but not yet implemented; keep this client-side
       goodbye until it is.
 - [x] Selectable IPFS backend — public `@helia/verified-fetch` or a trusted
-      local Kubo gateway (default by serving host), with the vendored ~1.3 MB
-      shim loaded lazily and automatic fallback to public when local is down
+      Kubo gateway (local or remote; default by serving host), with the vendored
+      ~1.3 MB shim loaded lazily and automatic fallback to public when the
+      gateway is down
 
 ## Pending / not yet implemented
 
@@ -770,7 +771,7 @@ ancestor paths backward. If any ancestor leaf `is_link_value`, it calls
 1. Checks `doc_cache` (RwSignal<HashMap<String, serde_json::Value>>).
 2. If miss, fetches: DID → resolved through the IPNS resolver (`src/ipfs.rs`);
    CID → fetched by CID. Both follow the active gateway mode (public
-   verified-fetch or local Kubo gateway — see "IPFS gateway selection").
+   verified-fetch or a trusted Kubo gateway — see "IPFS gateway selection").
 3. Parses JSON, traverses sub-path, pushes result as terminal entry.
 4. Stores parsed JSON in `doc_cache` for subsequent lookups.
 
@@ -784,37 +785,44 @@ runtime and held in `src/gateway.rs`:
 | Mode | Backend | Verification |
 |------|---------|--------------|
 | `public` | `@helia/verified-fetch` shim (`www/ipfs.js`) | every byte verified against its CID |
-| `local` | plain HTTP to a Kubo gateway (default `http://localhost:8080`) | none — the local node is trusted |
+| `trusted` | plain HTTP to a Kubo gateway (local or remote; default `http://localhost:8080`) | none — the configured gateway is trusted |
 
 ### Rules
 
 - The choice is **per device, not per profile**. It lives in `localStorage`
   (`operator_ipfs_mode`, `operator_ipfs_gateway`) because the profile blob is
-  itself fetched over IPFS, so the choice must exist before login.
+  itself fetched over IPFS, so the choice must exist before login. The saved
+  choice is re-read for every read, so changing it in another tab takes effect
+  without a reload. `local`, written by earlier releases, is accepted as the
+  legacy value for `trusted`.
 - The **default derives from the serving hostname**: `localhost`, `127.0.0.1`,
-  `::1` → `local`; anything else → `public`.
+  `::1` → `trusted`; anything else → `public`.
 - **Only an explicit choice is persisted.** The host-based default is never
   written to `localStorage`, so a fresh browser still follows its host.
 - The landing-page **config tab is always visible**. Its two options are a
   required, mutually exclusive radio group, in this order: **1. `public`**,
-  **2. local gateway** with a URL field (default `http://localhost:8080`).
-  Choosing a radio or editing the URL applies immediately and persists it.
-- Local reads are plain HTTP (`GET <url>/ipfs/<cid>` / `<url>/ipns/<name>`) and
-  are deliberately **not** CID-verified. DID documents are still
-  decoded/validated/verified in `src/ipfs.rs` after fetch.
-- **Fallback:** when the local gateway is *unreachable* (transport error or
-  timeout), `gateway::mark_local_unavailable()` puts local reads on a short
-  cooldown (`LOCAL_RETRY_COOLDOWN_MS`, 30 s) and the read falls back to public;
-  the next read after the cooldown re-probes local. The cooldown deliberately
-  expires instead of lasting for the session, so one transient failure cannot
-  silently divert the whole session to upstream. The saved preference is
-  untouched, and re-selecting local resets the cooldown. A gateway that answers
-  with a non-success status (e.g. 404) falls back for that read only and does
-  not disable local.
-- **Errors name both attempts.** When local was tried and the public path then
-  fails too, the reported error includes the local-gateway failure
-  (`local gateway <url> failed (…); public verified-fetch failed: …`). A local
-  problem must never be surfaced only as an opaque upstream error.
+  **2. gateway URL** with a URL field (default `http://localhost:8080`).
+  Choosing a radio or editing the URL applies immediately and persists it. The
+  gateway URL may be a local Kubo node or a reachable remote gateway, so readers
+  without a local Kubo can still use the site.
+- Trusted-gateway reads are plain HTTP (`GET <url>/ipfs/<cid>` /
+  `<url>/ipns/<name>`) and are deliberately **not** CID-verified. DID documents
+  are still decoded/validated/verified in `src/ipfs.rs` after fetch.
+- **Fallback:** when the trusted gateway is *unreachable* (transport error or
+  timeout), `gateway::mark_gateway_unavailable()` puts gateway reads on a short
+  cooldown (`GATEWAY_RETRY_COOLDOWN_MS`, 30 s) and the read falls back to public;
+  the next read after the cooldown re-probes the gateway. The cooldown
+  deliberately expires instead of lasting for the session, so one transient
+  failure cannot silently divert the whole session to upstream. The saved
+  preference is untouched, and re-selecting the gateway resets the cooldown. A
+  gateway that answers with a non-success status (e.g. 404) falls back for that
+  read only and does not disable the gateway. Gateway reads have a short
+  deadline (`GATEWAY_TIMEOUT_MS`, 5 s); a hung or misconfigured gateway must not
+  stall startup resolution for half a minute.
+- **Errors name both attempts.** When the gateway was tried and the public path
+  then fails too, the reported error includes the gateway failure
+  (`trusted gateway <url> failed (…); public verified-fetch failed: …`). A
+  gateway problem must never be surfaced only as an opaque upstream error.
 - The effective backend is logged once at startup (`[gateway] IPFS backend: …`).
 
 ### Lazy verified-fetch bundle
@@ -823,10 +831,22 @@ runtime and held in `src/gateway.rs`:
 `index.html` defines `window.maIpfsLoad()`, which appends the module script on
 first use; `src/ipfs.rs`'s `ensure_public_shim()` awaits it before any
 `window.maIpfs` call, and `preload_public_shim()` warms it at startup only in
-public mode. A session that only uses a local gateway never downloads or
+public mode. A session that only uses a trusted gateway never downloads or
 instantiates the bundle. `make js-bundle` stamps the `?v=` cache-busting hash
 onto the loader's `.src` in `index.html` (there is no `<script src>` tag for
 `ipfs.js`).
+
+The shim creates its own `createVerifiedFetch` instance with the gateway pair
+Helia's HTTP transport recommends (`trustless-gateway.link` and
+`4everland.io`), plus `gateway.pinata.cloud`, rather than verified-fetch's
+single default gateway. One unavailable recursive gateway must not take down
+every public read.
+
+It also filters exactly one benign unhandled rejection:
+`@helia/delegated-routing-v1-http-api-client` calls `body.cancel()` on an
+already-locked routing stream when its timeout fires. The real failure still
+reaches the caller through the returned promise; do not widen this filter to
+other errors.
 
 ### Single funnel
 

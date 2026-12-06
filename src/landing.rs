@@ -240,9 +240,9 @@ pub fn Landing() -> impl IntoView {
     let qr_svg: RwSignal<Option<String>> = RwSignal::new(None);
     // IPFS gateway choice (config tab). Seeded from the live gateway state;
     // `apply_gateway` persists an explicit change.
-    let gw_local = RwSignal::new(crate::gateway::mode() == crate::gateway::Mode::Local);
+    let gw_trusted = RwSignal::new(crate::gateway::mode() == crate::gateway::Mode::Trusted);
     let gw_url = RwSignal::new(crate::gateway::preferred_url());
-    let default_gateway_url = crate::gateway::DEFAULT_LOCAL_URL;
+    let default_gateway_url = crate::gateway::DEFAULT_GATEWAY_URL;
     // Import mode: camera scan in progress.
     let scanning = RwSignal::new(false);
     let scan_feedback = RwSignal::new("searching");
@@ -360,17 +360,17 @@ pub fn Landing() -> impl IntoView {
     };
 
     // ── Apply and persist a gateway choice from the config tab ────────────
-    let apply_gateway = move |local: bool| {
+    let apply_gateway = move |trusted: bool| {
         crate::gateway::select(
-            if local {
-                crate::gateway::Mode::Local
+            if trusted {
+                crate::gateway::Mode::Trusted
             } else {
                 crate::gateway::Mode::Public
             },
             &gw_url.get_untracked(),
         );
-        gw_local.set(local);
-        if !local {
+        gw_trusted.set(trusted);
+        if !trusted {
             crate::ipfs::preload_public_shim();
         }
     };
@@ -847,7 +847,7 @@ pub fn Landing() -> impl IntoView {
                                 <input
                                     type="radio"
                                     name="ipfs-mode"
-                                    prop:checked=move || !gw_local.get()
+                                    prop:checked=move || !gw_trusted.get()
                                     on:change=move |_| apply_gateway(false)
                                 />
                                 <span>{move || { let _ = lang.get(); t("ipfs-mode-public") }}</span>
@@ -858,7 +858,7 @@ pub fn Landing() -> impl IntoView {
                                 <input
                                     type="radio"
                                     name="ipfs-mode"
-                                    prop:checked=move || gw_local.get()
+                                    prop:checked=move || gw_trusted.get()
                                     on:change=move |_| apply_gateway(true)
                                 />
                                 <span>{move || { let _ = lang.get(); t("ipfs-mode-local") }}</span>
@@ -868,7 +868,7 @@ pub fn Landing() -> impl IntoView {
                                 class="gateway-url"
                                 autocomplete="off"
                                 prop:value=move || gw_url.get()
-                                prop:disabled=move || !gw_local.get()
+                                prop:disabled=move || !gw_trusted.get()
                                 placeholder=default_gateway_url
                                 on:change=move |ev| {
                                     if let Some(input) = ev
@@ -877,7 +877,7 @@ pub fn Landing() -> impl IntoView {
                                     {
                                         let value = input.value();
                                         gw_url.set(value.clone());
-                                        crate::gateway::select(crate::gateway::Mode::Local, &value);
+                                        crate::gateway::select(crate::gateway::Mode::Trusted, &value);
                                     }
                                 }
                             />

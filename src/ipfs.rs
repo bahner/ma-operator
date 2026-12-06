@@ -2,12 +2,12 @@
 //!
 //! Two backends: the public trustless path via the lazily-loaded
 //! `@helia/verified-fetch` shim (`www/ipfs.js`), which verifies every byte
-//! against its CID, or a local Kubo HTTP gateway (see [`crate::gateway`]),
+//! against its CID, or a trusted Kubo HTTP gateway (see [`crate::gateway`]),
 //! which is trusted and does not verify. ma-core carries no IPFS backend on
 //! wasm, so the browser supplies its own here.
 //!
 //! The heavy shim bundle (~1.3 MB) is loaded on demand only when the public
-//! path is actually used; a local-gateway session never fetches it.
+//! path is actually used; a trusted-gateway session never fetches it.
 
 use ma_core::DidDocumentResolver;
 use wasm_bindgen::prelude::*;
@@ -60,13 +60,14 @@ async fn js_value(promise: js_sys::Promise) -> Result<JsValue, String> {
     JsFuture::from(promise).await.map_err(|e| format!("{e:?}"))
 }
 
-/// Render a public-path failure, naming the local-gateway attempt when there was
-/// one. Without this a local problem (missing block, wrong gateway URL) is
-/// reported only as an opaque upstream error, which hides why local was skipped.
-fn public_failure(local: Option<&str>, public: &str) -> String {
-    local.map_or_else(
+/// Render a public-path failure, naming the trusted-gateway attempt when there
+/// was one. Without this a gateway problem (missing block, wrong gateway URL) is
+/// reported only as an opaque upstream error, which hides why the trusted
+/// gateway was skipped.
+fn public_failure(gateway: Option<&str>, public: &str) -> String {
+    gateway.map_or_else(
         || public.to_string(),
-        |local| format!("{local}; public verified-fetch failed: {public}"),
+        |gateway| format!("{gateway}; public verified-fetch failed: {public}"),
     )
 }
 
@@ -89,7 +90,7 @@ async fn ensure_public_shim() -> Result<(), String> {
 
 /// Start loading the public shim in the background when public mode is active,
 /// so the first public fetch does not wait for the ~1.3 MB bundle. No-op in
-/// local mode — the bundle is never fetched.
+/// trusted-gateway mode — the bundle is never fetched.
 pub fn preload_public_shim() {
     if crate::gateway::mode() == crate::gateway::Mode::Public {
         if let Err(error) = js_ma_ipfs_load() {
@@ -105,27 +106,29 @@ pub async fn fetch_bytes(resource: &str) -> Result<Vec<u8>, String> {
 
 /// Fetch raw bytes, optionally forcing fresh IPNS resolution (`nocache`).
 pub async fn fetch_bytes_with(resource: &str, nocache: bool) -> Result<Vec<u8>, String> {
-    let mut local_failure = None;
-    if let Some(gateway) = crate::gateway::active_local_url() {
+    let mut gateway_failure = None;
+    if let Some(gateway) = crate::gateway::active_gateway_url() {
         match crate::http::fetch_gateway_bytes(&gateway, resource).await {
             Ok(bytes) => return Ok(bytes),
             Err(crate::http::GatewayError::Unreachable(detail)) => {
-                log::warn!("[ipfs] local gateway unreachable ({detail}); falling back to public");
-                crate::gateway::mark_local_unavailable();
-                local_failure = Some(format!("local gateway {gateway} unreachable ({detail})"));
+                log::warn!("[ipfs] trusted gateway unreachable ({detail}); falling back to public");
+                crate::gateway::mark_gateway_unavailable();
+                gateway_failure = Some(format!("trusted gateway {gateway} unreachable ({detail})"));
             }
             Err(crate::http::GatewayError::Failed(detail)) => {
-                log::warn!("[ipfs] local gateway failed for {resource} ({detail}); trying public");
-                local_failure = Some(format!("local gateway {gateway} failed ({detail})"));
+                log::warn!(
+                    "[ipfs] trusted gateway failed for {resource} ({detail}); trying public"
+                );
+                gateway_failure = Some(format!("trusted gateway {gateway} failed ({detail})"));
             }
         }
     }
     ensure_public_shim()
         .await
-        .map_err(|detail| public_failure(local_failure.as_deref(), &detail))?;
+        .map_err(|detail| public_failure(gateway_failure.as_deref(), &detail))?;
     let value = js_value(js_fetch_bytes(resource, nocache))
         .await
-        .map_err(|detail| public_failure(local_failure.as_deref(), &detail))?;
+        .map_err(|detail| public_failure(gateway_failure.as_deref(), &detail))?;
     Ok(js_sys::Uint8Array::new(&value).to_vec())
 }
 
@@ -136,38 +139,41 @@ pub async fn fetch_text(resource: &str) -> Result<String, String> {
 
 /// Fetch UTF-8 text, optionally forcing fresh IPNS resolution (`nocache`).
 pub async fn fetch_text_with(resource: &str, nocache: bool) -> Result<String, String> {
-    let mut local_failure = None;
-    if let Some(gateway) = crate::gateway::active_local_url() {
+    let mut gateway_failure = None;
+    if let Some(gateway) = crate::gateway::active_gateway_url() {
         match crate::http::fetch_gateway_text(&gateway, resource).await {
             Ok(text) => return Ok(text),
             Err(crate::http::GatewayError::Unreachable(detail)) => {
-                log::warn!("[ipfs] local gateway unreachable ({detail}); falling back to public");
-                crate::gateway::mark_local_unavailable();
-                local_failure = Some(format!("local gateway {gateway} unreachable ({detail})"));
+                log::warn!("[ipfs] trusted gateway unreachable ({detail}); falling back to public");
+                crate::gateway::mark_gateway_unavailable();
+                gateway_failure = Some(format!("trusted gateway {gateway} unreachable ({detail})"));
             }
             Err(crate::http::GatewayError::Failed(detail)) => {
-                log::warn!("[ipfs] local gateway failed for {resource} ({detail}); trying public");
-                local_failure = Some(format!("local gateway {gateway} failed ({detail})"));
+                log::warn!(
+                    "[ipfs] trusted gateway failed for {resource} ({detail}); trying public"
+                );
+                gateway_failure = Some(format!("trusted gateway {gateway} failed ({detail})"));
             }
         }
     }
     ensure_public_shim()
         .await
-        .map_err(|detail| public_failure(local_failure.as_deref(), &detail))?;
+        .map_err(|detail| public_failure(gateway_failure.as_deref(), &detail))?;
     let value = js_value(js_fetch_text(resource, nocache))
         .await
-        .map_err(|detail| public_failure(local_failure.as_deref(), &detail))?;
+        .map_err(|detail| public_failure(gateway_failure.as_deref(), &detail))?;
     value
         .as_string()
-        .ok_or_else(|| public_failure(local_failure.as_deref(), "ipfs response is not a string"))
+        .ok_or_else(|| public_failure(gateway_failure.as_deref(), "ipfs response is not a string"))
 }
 
 /// Drop verified-fetch's persisted delegated-routing caches so the next
 /// resolution fetches fresh routing/IPNS records. Best-effort: resolves to
-/// `Ok(())` when the Cache Storage API is unavailable. A no-op in local
-/// gateway mode, where there are no such caches (and the shim is not loaded).
+/// `Ok(())` when the Cache Storage API is unavailable. A no-op in
+/// trusted-gateway mode, where there are no such caches (and the shim is not
+/// loaded).
 pub async fn clear_caches() -> Result<(), String> {
-    if crate::gateway::active_local_url().is_some() {
+    if crate::gateway::active_gateway_url().is_some() {
         return Ok(());
     }
     ensure_public_shim().await?;
@@ -209,22 +215,23 @@ impl JsVerifiedResolver {
             });
         }
         let resource = to_verified_resource(path);
-        let mut local_failure = None;
-        if let Some(gateway) = crate::gateway::active_local_url() {
+        let mut gateway_failure = None;
+        if let Some(gateway) = crate::gateway::active_gateway_url() {
             match crate::http::gateway_resolve_ipns(&gateway, &resource).await {
                 Ok(resolved) => return Ok(resolved),
                 Err(crate::http::GatewayError::Unreachable(detail)) => {
                     log::warn!(
-                        "[ipfs] local gateway unreachable ({detail}); falling back to public"
+                        "[ipfs] trusted gateway unreachable ({detail}); falling back to public"
                     );
-                    crate::gateway::mark_local_unavailable();
-                    local_failure = Some(format!("local gateway {gateway} unreachable ({detail})"));
+                    crate::gateway::mark_gateway_unavailable();
+                    gateway_failure =
+                        Some(format!("trusted gateway {gateway} unreachable ({detail})"));
                 }
                 Err(crate::http::GatewayError::Failed(detail)) => {
                     log::warn!(
-                        "[ipfs] local gateway IPNS resolve failed for {path} ({detail}); trying public"
+                        "[ipfs] trusted gateway IPNS resolve failed for {path} ({detail}); trying public"
                     );
-                    local_failure = Some(format!("local gateway {gateway} failed ({detail})"));
+                    gateway_failure = Some(format!("trusted gateway {gateway} failed ({detail})"));
                 }
             }
         }
@@ -232,7 +239,7 @@ impl JsVerifiedResolver {
             .await
             .map_err(|detail| ma_core::Error::IpnsResolution {
                 path: path.to_string(),
-                detail: public_failure(local_failure.as_deref(), &detail),
+                detail: public_failure(gateway_failure.as_deref(), &detail),
             })?;
         match js_value(js_resolve_ipns(&resource, self.fresh)).await {
             Ok(value) => value
@@ -240,13 +247,13 @@ impl JsVerifiedResolver {
                 .ok_or_else(|| ma_core::Error::IpnsResolution {
                     path: path.to_string(),
                     detail: public_failure(
-                        local_failure.as_deref(),
+                        gateway_failure.as_deref(),
                         "resolved path is not a string",
                     ),
                 }),
             Err(detail) => Err(ma_core::Error::IpnsResolution {
                 path: path.to_string(),
-                detail: public_failure(local_failure.as_deref(), &detail),
+                detail: public_failure(gateway_failure.as_deref(), &detail),
             }),
         }
     }
@@ -329,11 +336,11 @@ mod tests {
     }
 
     #[test]
-    fn public_failure_names_a_skipped_local_attempt() {
+    fn public_failure_names_a_skipped_gateway_attempt() {
         assert_eq!(public_failure(None, "public boom"), "public boom");
         assert_eq!(
-            public_failure(Some("local boom"), "public boom"),
-            "local boom; public verified-fetch failed: public boom"
+            public_failure(Some("gateway boom"), "public boom"),
+            "gateway boom; public verified-fetch failed: public boom"
         );
     }
 }

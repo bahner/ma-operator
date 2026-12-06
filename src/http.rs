@@ -2,8 +2,8 @@
 //!
 //! Two unrelated jobs live here: plain HTTP to the local runtime's status
 //! endpoint (localhost ping/claim), and plain HTTP reads against an optional
-//! local Kubo gateway when local gateway mode is active. Public IPFS/IPNS
-//! content otherwise goes through [`crate::ipfs`] (verified-fetch).
+//! trusted Kubo gateway (local or remote). Public IPFS/IPNS content otherwise
+//! goes through [`crate::ipfs`] (verified-fetch).
 
 use futures::{pin_mut, FutureExt as _};
 use gloo_timers::future::TimeoutFuture;
@@ -19,9 +19,11 @@ use web_time::{Duration, Instant};
 /// warmed up.
 pub const STARTUP_FETCH_TIMEOUT_MS: u32 = 120_000;
 
-/// Local gateway read timeout. Kubo is on localhost, so a short deadline is
-/// plenty; a hung gateway must not stall the UI indefinitely.
-pub const GATEWAY_TIMEOUT_MS: u32 = 30_000;
+/// Trusted gateway read timeout. A local Kubo responds within a few seconds, so
+/// a short deadline is plenty; a hung or misconfigured gateway must not stall
+/// the UI indefinitely. Keep this short: a stale or wrong gateway URL must fall
+/// back to the public path in a few seconds, not after half a minute.
+pub const GATEWAY_TIMEOUT_MS: u32 = 5_000;
 
 /// Exponential backoff between startup/profile fetch retry attempts. A freshly
 /// published block can take time to propagate through delegated routing, so the
@@ -147,11 +149,12 @@ pub async fn fetch_path_text(path: &str) -> Result<String, String> {
     crate::ipfs::fetch_text(&crate::ipfs::to_verified_resource(path)).await
 }
 
-/// Why a local-gateway read failed.
+/// Why a trusted-gateway read failed.
 #[derive(Debug)]
 pub enum GatewayError {
     /// The gateway could not be reached (transport error, timeout, DNS). It may
-    /// be absent, so the caller should disable local and fall back to public.
+    /// be absent, so the caller should disable trusted mode and fall back to
+    /// public.
     Unreachable(String),
     /// The gateway answered but the read failed (non-success status, or a name
     /// that could not be resolved). Not a reason to stop using it.
@@ -172,8 +175,9 @@ fn gateway_resource_url(gateway: &str, resource: &str) -> Result<String, String>
 }
 
 /// Build gateway request options. Mutable (`/ipns/…`) reads bypass the browser
-/// HTTP cache so a re-published DID document is never served stale — the local
-/// analogue of verified-fetch's `nocache`/cache-clearing on the public path.
+/// HTTP cache so a re-published DID document is never served stale — the
+/// trusted-gateway analogue of verified-fetch's `nocache`/cache-clearing on the
+/// public path.
 fn gateway_request(method: &str, mutable: bool) -> web_sys::RequestInit {
     let opts = web_sys::RequestInit::new();
     opts.set_method(method);
@@ -183,8 +187,8 @@ fn gateway_request(method: &str, mutable: bool) -> web_sys::RequestInit {
     opts
 }
 
-/// GET raw bytes from a local gateway for an `ipfs://`/`ipns://` resource.
-/// No CID verification: the local node is trusted.
+/// GET raw bytes from a trusted gateway for an `ipfs://`/`ipns://` resource.
+/// No CID verification: the configured gateway is trusted.
 pub async fn fetch_gateway_bytes(gateway: &str, resource: &str) -> Result<Vec<u8>, GatewayError> {
     let url = gateway_resource_url(gateway, resource).map_err(GatewayError::Unreachable)?;
     let opts = gateway_request("GET", resource.starts_with("ipns://"));
@@ -203,7 +207,7 @@ pub async fn fetch_gateway_bytes(gateway: &str, resource: &str) -> Result<Vec<u8
     Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }
 
-/// GET UTF-8 text from a local gateway for an `ipfs://`/`ipns://` resource.
+/// GET UTF-8 text from a trusted gateway for an `ipfs://`/`ipns://` resource.
 pub async fn fetch_gateway_text(gateway: &str, resource: &str) -> Result<String, GatewayError> {
     let url = gateway_resource_url(gateway, resource).map_err(GatewayError::Unreachable)?;
     let opts = gateway_request("GET", resource.starts_with("ipns://"));
@@ -224,7 +228,7 @@ pub async fn fetch_gateway_text(gateway: &str, resource: &str) -> Result<String,
 }
 
 /// Resolve an `ipns://…` resource to its current `/ipfs/<cid>` path through a
-/// local gateway, without downloading the content.
+/// trusted gateway, without downloading the content.
 pub async fn gateway_resolve_ipns(gateway: &str, resource: &str) -> Result<String, GatewayError> {
     let url = gateway_resource_url(gateway, resource).map_err(GatewayError::Unreachable)?;
     let opts = gateway_request("HEAD", true);
