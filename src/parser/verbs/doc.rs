@@ -634,7 +634,7 @@ mod tests {
             .expect_err("empty z must fail the command");
 
         assert!(config.get_untracked().get(".my.z").is_none());
-        assert!(!error.is_empty());
+        assert_ne!(error, "");
     }
 
     #[test]
