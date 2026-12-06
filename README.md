@@ -364,3 +364,21 @@ communicate without asking anyone's permission.
 The underlying protocol ([ma-core](https://docs.rs/ma-core),
 [ma-spec](../ma-spec)) is open and extensible.
 operator is just one workstation on top of it.
+
+## Licence
+
+Copyright © 2026 Lars Bahner.
+
+`operator` is licensed under the [GNU Affero General Public License, version 3
+only](https://www.gnu.org/licenses/agpl-3.0.html) (AGPL-3.0-only). See
+[LICENSE](LICENSE).
+
+The Wasm bundle is conveyed to the browser, so a modified version must be
+licensed under the AGPL and shipped with its source; section 13 extends the
+same obligation to network use.
+
+Third-party components bundled into `www/` keep their own licences; see
+[THIRD_PARTY.md](THIRD_PARTY.md).
+
+Contributions are accepted under the [Contributor Licence Agreement](CLA.md);
+see [CONTRIBUTING.md](CONTRIBUTING.md).
