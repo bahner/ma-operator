@@ -67,7 +67,7 @@ parentage and ctx updates must continue to use the authoritative collection.
 
 | Layer | Technology |
 |-------|-----------|
-| UI framework | Leptos 0.8 (CSR, signals) |
+| UI framework | Leptos 0.9 (CSR, signals) |
 | Language | Rust → `wasm32-unknown-unknown` |
 | Build tool | Trunk |
 | Persistent store | IndexedDB via `web-sys` (through `OperatorConfig`) |

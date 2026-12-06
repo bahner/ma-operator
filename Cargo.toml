@@ -13,7 +13,7 @@ lto = "thin"
 codegen-units = 1
 
 [dependencies]
-leptos = { version = "0.8", features = ["csr"] }
+leptos = { version = "0.9.0-rc2", features = ["csr"] }
 async-trait = "0.1"
 bytes = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }

@@ -16,7 +16,7 @@ ignore = [
 # RUSTSEC-2024-0436 — paste is unmaintained.
 #
 # Operator does not use paste directly. It is a compile-time proc-macro used
-# by Leptos 0.8 internals (either_of, reactive_graph, reactive_stores,
+# by Leptos 0.9 internals (either_of, reactive_graph, reactive_stores,
 # tachys) to generate identifiers and types. It never reaches the wasm
 # binary, so there is no runtime exposure.
 #
