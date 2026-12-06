@@ -22,7 +22,7 @@ pub const ACL_KEY: &str = ".my.acl";
 /// parse error or when the key is absent.
 pub fn load_operator_acl(cfg: &OperatorConfig) -> AclMap {
     cfg.get(ACL_KEY)
-        .and_then(|yaml| serde_yaml::from_str::<AclMap>(yaml).ok())
+        .and_then(|yaml| serde_norway::from_str::<AclMap>(yaml).ok())
         .unwrap_or_else(open_acl)
 }
 

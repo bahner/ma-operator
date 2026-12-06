@@ -959,7 +959,7 @@ Load and check:
 // src/acl.rs
 pub fn load_operator_acl(cfg: &OperatorConfig) -> AclMap {
     cfg.get(ACL_KEY)
-        .and_then(|s| serde_yaml::from_str(&s).ok())
+        .and_then(|s| serde_norway::from_str(&s).ok())
         .unwrap_or_else(open_acl)
 }
 

@@ -10,7 +10,7 @@ use ma_core::{
 
 /// Convert a YAML string into a DAG-CBOR byte vector.
 ///
-/// Flow: YAML → `serde_json::Value` (via `serde_yaml`) → DAG-CBOR bytes
+/// Flow: YAML → `serde_json::Value` (via `serde_norway`) → DAG-CBOR bytes
 /// (via `serde_ipld_dagcbor`).  The resulting bytes can be sent directly
 /// to the runtime's `:entities.<name>:edit` actor verb, which will
 /// `dag_put` them and register the entity.
@@ -19,8 +19,8 @@ use ma_core::{
 /// scalars (plain prose, numbers, booleans) are rejected because they
 /// produce structureless IPLD nodes with no traversable fields.
 pub fn yaml_to_dag_cbor(yaml: &str) -> Result<Vec<u8>, String> {
-    let val: serde_json::Value =
-        serde_yaml::from_str(yaml).map_err(|e| tf("yaml-parse-error", &[("e", &e.to_string())]))?;
+    let val: serde_json::Value = serde_norway::from_str(yaml)
+        .map_err(|e| tf("yaml-parse-error", &[("e", &e.to_string())]))?;
     if !val.is_object() {
         return Err(t("yaml-not-mapping"));
     }
@@ -34,15 +34,15 @@ pub fn yaml_to_dag_cbor(yaml: &str) -> Result<Vec<u8>, String> {
 /// runtime path (for example `/grp/<name>` lists), not for entity/kind
 /// definitions that must remain mappings.
 pub fn yaml_any_to_dag_cbor(yaml: &str) -> Result<Vec<u8>, String> {
-    let val: serde_json::Value =
-        serde_yaml::from_str(yaml).map_err(|e| tf("yaml-parse-error", &[("e", &e.to_string())]))?;
+    let val: serde_json::Value = serde_norway::from_str(yaml)
+        .map_err(|e| tf("yaml-parse-error", &[("e", &e.to_string())]))?;
     serde_ipld_dagcbor::to_vec(&val)
         .map_err(|e| tf("dagcbor-encode-error", &[("e", &e.to_string())]))
 }
 
 /// Convert a YAML string into a `ciborium::Value`.
 ///
-/// Flow: YAML → `serde_json::Value` (via `serde_yaml`) → `ciborium::Value`.
+/// Flow: YAML → `serde_json::Value` (via `serde_norway`) → `ciborium::Value`.
 /// Handles scalars, sequences, and mappings — unlike [`yaml_to_dag_cbor`]
 /// this accepts any valid YAML, not only objects/maps.
 ///
@@ -50,8 +50,8 @@ pub fn yaml_any_to_dag_cbor(yaml: &str) -> Result<Vec<u8>, String> {
 /// `owners`) that should be sent directly via `send_crud_set` rather
 /// than going through the IPFS publish flow.
 pub fn yaml_to_cbor_value(yaml: &str) -> Result<ciborium::Value, String> {
-    let json_val: serde_json::Value =
-        serde_yaml::from_str(yaml).map_err(|e| tf("yaml-parse-error", &[("e", &e.to_string())]))?;
+    let json_val: serde_json::Value = serde_norway::from_str(yaml)
+        .map_err(|e| tf("yaml-parse-error", &[("e", &e.to_string())]))?;
     serde_json::from_value(json_val).map_err(|e| tf("cbor-json-error", &[("e", &e.to_string())]))
 }
 
@@ -67,7 +67,7 @@ pub fn cbor_bytes_to_yaml(bytes: &[u8]) -> Result<String, String> {
         .map_err(|e| tf("cbor-decode-error", &[("e", &e.to_string())]))?;
     let json_val: serde_json::Value = serde_json::to_value(&cbor_val)
         .map_err(|e| tf("cbor-json-error", &[("e", &e.to_string())]))?;
-    serde_yaml::to_string(&json_val)
+    serde_norway::to_string(&json_val)
         .map_err(|e| tf("yaml-serialise-error", &[("e", &e.to_string())]))
 }
 
@@ -115,7 +115,7 @@ pub fn cid_bytes_to_editor_text(cid: &str, bytes: &[u8]) -> Result<String, Strin
 fn json_bytes_to_yaml(bytes: &[u8]) -> Result<String, String> {
     let json_val: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|e| tf("json-parse-error", &[("e", &e.to_string())]))?;
-    serde_yaml::to_string(&json_val)
+    serde_norway::to_string(&json_val)
         .map_err(|e| tf("yaml-serialise-error", &[("e", &e.to_string())]))
 }
 
