@@ -24,10 +24,53 @@
  * to delegated routing. It is vendored (bundled at build time) so there is no
  * CDN runtime dependency.
  */
-import { verifiedFetch } from "@helia/verified-fetch";
+import { createVerifiedFetch } from "@helia/verified-fetch";
+
+// `@helia/delegated-routing-v1-http-api-client` cancels an already-locked
+// response stream when its routing timeout fires. The routing request has
+// already failed by then and verified-fetch reports the real error through the
+// returned promise, so this specific rejection is benign console noise. Keep
+// the filter deliberately narrow — everything else must still surface.
+window.addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason;
+    if (
+        reason instanceof TypeError &&
+        typeof reason.message === "string" &&
+        reason.message.includes("Cannot cancel a locked stream")
+    ) {
+        event.preventDefault();
+    }
+});
+
+// verified-fetch's singleton defaults to a single recursive gateway
+// (`https://trustless-gateway.link`). One unavailable gateway must not take the
+// whole public path down, so use Helia's recommended pair plus Pinata's
+// trustless gateway and let the block broker race them.
+const PUBLIC_GATEWAYS = [
+    "https://trustless-gateway.link",
+    "https://4everland.io",
+    "https://gateway.pinata.cloud",
+];
+
+let fetchImpl;
+
+async function publicFetch(resource, opts) {
+    if (fetchImpl == null) {
+        fetchImpl = createVerifiedFetch({ gateways: PUBLIC_GATEWAYS });
+    }
+    let fetch;
+    try {
+        fetch = await fetchImpl;
+    } catch (error) {
+        // Do not pin a failed initialisation: the next read may succeed.
+        fetchImpl = undefined;
+        throw error;
+    }
+    return fetch(resource, opts);
+}
 
 async function checked(resource, opts) {
-    const res = await verifiedFetch(resource, opts);
+    const res = await publicFetch(resource, opts);
     if (!res.ok) {
         throw new Error(`verified-fetch failed (HTTP ${res.status}) for ${resource}`);
     }
