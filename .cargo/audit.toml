@@ -1,0 +1,60 @@
+# cargo-audit configuration.
+#
+# Both advisories below are "unmaintained" warnings for transitive
+# dependencies that operator cannot replace with a published, compatible
+# crate. They are not known vulnerabilities. Each entry documents the
+# upstream situation and what must happen before the ignore is removed.
+#
+# TODO: re-check both after each Leptos / iroh / netwatch upgrade.
+
+[advisories]
+ignore = [
+    "RUSTSEC-2024-0436", # paste
+    "RUSTSEC-2026-0543", # chrono
+]
+
+# RUSTSEC-2024-0436 — paste is unmaintained.
+#
+# Operator does not use paste directly. It is a compile-time proc-macro used
+# by Leptos 0.8 internals (either_of, reactive_graph, reactive_stores,
+# tachys) to generate identifiers and types. It never reaches the wasm
+# binary, so there is no runtime exposure.
+#
+# There is no compatible replacement:
+#   * pastey 0.2.3 is the maintained successor, but Leptos requires
+#     `paste = "1.0"`, and a [patch.crates-io] rename is not used when the
+#     version does not satisfy ^1.0.
+#   * paste-complete 1.0.15 is byte-identical to paste 1.0.15, so it would
+#     only rename the same unmaintained code.
+#   * Leptos 0.9.0-rc2 still depends on paste 1.0.
+#
+# The Leptos maintainers explicitly decided not to migrate (issue #3685,
+# PR #4118): paste is complete and owned by dtolnay, while pastey is a
+# less-trusted fork, and proc-macros run arbitrary code at compile time.
+#
+# A local shim crate named `paste` v1.0.15 that re-exports pastey was
+# evaluated and does work, but it adds a path dependency and swaps to the
+# fork the Leptos maintainers rejected. Suppressing the maintenance warning
+# while staying on the original paste is the lower-risk option until Leptos
+# changes its dependency.
+#
+# Remove this ignore when Leptos stops depending on `paste`.
+
+# RUSTSEC-2026-0543 — chrono is unmaintained.
+#
+# Operator does not use chrono directly. It is pulled in on Windows only by
+# `iroh -> netwatch -> wmi` (wmi enables chrono through its default
+# features). It is not present in the wasm32 or Linux dependency graphs.
+#
+# Upstream has a fix in review:
+#   * net-tools issue #280: netwatch builds chrono on Windows but never uses
+#     it (it only reads a string field from WMI).
+#   * net-tools PR #290: drop the direct chrono line and use
+#     `wmi = { version = "0.18", default-features = false }`.
+#
+# Applying those two lines to netwatch 0.20.3 removes chrono from
+# Cargo.lock entirely. Until a netwatch release contains that change, this
+# ignore keeps the lockfile-only warning out of the audit.
+#
+# Remove this ignore after netwatch > 0.20.3 with the fix is released and
+# `cargo update -p netwatch` has picked it up.

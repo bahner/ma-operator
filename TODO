@@ -16,3 +16,11 @@ Jeg tenker at .ma i operator også kan settes eksplisitt istedetfor disover, med
 .ma did:ma:enruntimejegstolerpåomsomalltiderpå. Da kan jeg default til den. Om jeg vil sjekke om det er noe lokalt, kan jeg kjøre .ma!disover eller .ma!claim <- så vi reintroduserer dette som en manuell operasjon.
 
 Nu må jeg ha kaffe. Eller jeg må ikke, men jeg vil.
+
+cargo audit — suppress and wait:
+- chrono / RUSTSEC-2026-0543: fjern ignoren når netwatch > 0.20.3 med
+  https://github.com/n0-computer/net-tools/pull/290 er ute, og
+  `cargo update -p netwatch` har tatt den inn.
+- paste / RUSTSEC-2024-0436: fjern ignoren når Leptos bytter bort paste
+  (https://github.com/leptos-rs/leptos/issues/3685). Ikke bytt til
+  pastey-shim uten en bevisst beslutning; Leptos-vedlikeholderne fraråder det.
