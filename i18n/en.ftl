@@ -456,3 +456,4 @@ scheme-not-a-cid = Not a valid CID: { $value }
 
 help-aliases-qr =   .my.aliases.<name>!qr         open camera QR input and set alias/value
 error-passphrase-too-short = passphrase must be at least 20 characters
+profile-empty-z-warning = Warning: .z is empty — your profile cannot work without a zscheme source. See https://github.com/bahner/zscheme

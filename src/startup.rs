@@ -209,25 +209,10 @@ fn normalise_z_reference(value: &str) -> Option<String> {
     crate::doc_link::parse_link_cid(value).map(|cid| format!("/ipfs/{cid}"))
 }
 
-/// Resolve our own published DID `ma.z` manifest CID, if present. This is the
-/// last saved z selection; the live `.my.z` profile value always wins over it.
-async fn resolve_did_z(sender_did: &str) -> Option<String> {
-    let resolver = transport::ipns_resolver();
-    let document = crate::parser::verbs::ma::resolve_did_with_retry(
-        resolver.as_ref(),
-        sender_did,
-        crate::http::STARTUP_FETCH_TIMEOUT_MS,
-    )
-    .await
-    .ok()?;
-    crate::parser::verbs::doc_z_cid(&document)
-}
-
 async fn load_selected_z(
     state: &AppState,
     config: RwSignal<OperatorConfig>,
     username: &str,
-    sender_did: &str,
     startup_z: Option<String>,
 ) {
     let mut current = config.get_untracked();
@@ -235,13 +220,9 @@ async fn load_selected_z(
         .get(".my.z")
         .is_none_or(|value| value.trim().is_empty())
     {
-        // No live selection yet: fall back to the last published DID `ma.z`,
-        // then to the one-time `?z=` onboarding seed.
-        let seed = match resolve_did_z(sender_did).await {
-            Some(seed) => Some(seed),
-            None => startup_z,
-        };
-        if let Some(seed) = seed {
+        // No live selection yet: fall back to the one-time `?z=` onboarding
+        // seed.
+        if let Some(seed) = startup_z {
             let Some(seed) = normalise_z_reference(&seed) else {
                 let detail = "z seed: value is not a CID";
                 state.push_error(tf("error-profile-fetch", &[("e", detail)]));
@@ -491,7 +472,7 @@ pub(crate) async fn startup_connect(
             // Restore the selected z tree whether or not the runtime answered.
             // The manifest lives in IPFS; only evaluating `.z.scheme` needs a
             // live runtime, and that remains gated below.
-            load_selected_z(&state, config, &username, &sender_did, startup_z).await;
+            load_selected_z(&state, config, &username, startup_z).await;
             if should_queue_startup_enter(&ma_outcome) {
                 queue_startup_zscheme(&state, config);
             }

@@ -52,7 +52,24 @@ fn z_tree_publish(
     let publisher = resolve_bare_did(&args[0], &cfg)?;
     let parts = z_tree_parts(&cfg);
     if parts.is_empty() {
-        return Err(tf("doc-content-empty", &[("path", ".z")]));
+        // An empty z collection cannot bootstrap a working profile. Clear any
+        // stale manifest reference, warn the user, and do not create a manifest.
+        config.update(|cfg| {
+            cfg.delete_subtree(".my.z");
+        });
+        if let Some(username) = state
+            .session
+            .get_untracked()
+            .map(|session| session.username.clone())
+        {
+            let cleared = config.get_untracked();
+            leptos::task::spawn_local(async move {
+                if let Err(error) = crate::config::persist_config(&username, &cleared).await {
+                    log::warn!("[z] failed to persist cleared .my.z: {error}");
+                }
+            });
+        }
+        return Err(t("profile-empty-z-warning"));
     }
 
     let cmd_id = state.push_command(format!(".z!publish {}", args[0]));
@@ -603,6 +620,21 @@ mod tests {
             serde_ipld_dagcbor::from_slice(&bytes).expect("manifest should decode");
 
         assert_eq!(decoded, manifest);
+    }
+
+    #[test]
+    fn empty_z_publish_clears_selection_and_warns() {
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::default());
+        config.update(|cfg| {
+            cfg.set(".my.z", "/ipfs/bafyreimanifest");
+        });
+
+        let error = z_tree_publish(&["did:ma:publisher".to_string()], &state, config)
+            .expect_err("empty z must fail the command");
+
+        assert!(config.get_untracked().get(".my.z").is_none());
+        assert!(!error.is_empty());
     }
 
     #[test]

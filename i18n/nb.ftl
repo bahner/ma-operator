@@ -455,3 +455,4 @@ help-aliases-qr =   .my.aliases.<name>!qr         open camera QR input and set a
 
 passphrase-placeholder = This password is your only defense against the Dark Arts!
 error-passphrase-too-short = passphrase must be at least 20 characters
+profile-empty-z-warning = Advarsel: .z er tom — profilen din kan ikke fungere uten en zscheme-kilde. Se https://github.com/bahner/zscheme

@@ -318,11 +318,7 @@ pub(crate) async fn connect_trusted_ma_on_startup(
             "msg-identity-first-publish",
             &[("seconds", &(timeout_ms / 1_000).to_string())],
         ));
-        let cfg = config.get_untracked();
-        let selected_z = cfg.get(".my.z").map(str::to_string);
-        if let Err(e) =
-            send_identity_publish_and_wait(&did, Some(did.clone()), selected_z, timeout_ms).await
-        {
+        if let Err(e) = send_identity_publish_and_wait(&did, Some(did.clone()), timeout_ms).await {
             log::error!("[ma] identity publication failed before runtime ping: {e}");
             return ConnectMaOutcome::Unavailable { target: did };
         }
@@ -407,7 +403,6 @@ async fn ping_runtime(state: &AppState, did: &str) -> Result<(), String> {
 pub(crate) async fn send_identity_publish_and_wait(
     publisher: &str,
     trusted_ma: Option<String>,
-    selected_z: Option<String>,
     timeout_ms: u32,
 ) -> Result<(), String> {
     let mut rx = None;
@@ -415,7 +410,6 @@ pub(crate) async fn send_identity_publish_and_wait(
     let send_result = crate::transport::send_identity_publish_with_msg_id(
         publisher,
         trusted_ma.as_deref(),
-        selected_z.as_deref(),
         |msg_id| {
             registered_msg_id = Some(msg_id.clone());
             rx = Some(crate::state::AwaitingReply::register(msg_id));
@@ -467,27 +461,27 @@ pub(crate) async fn queue_profile_publish(
     // profile-store request and route its reply to our current endpoint.
     let cfg = config.get_untracked();
     let trusted_ma = active_ma_did(&cfg);
-    let selected_z = cfg.get(".my.z").map(str::to_string);
     let timeout_ms = ma_timeout_ms(&cfg);
-    if let Err(error) =
-        send_identity_publish_and_wait(&publisher, trusted_ma, selected_z, timeout_ms).await
-    {
+    if let Err(error) = send_identity_publish_and_wait(&publisher, trusted_ma, timeout_ms).await {
         fail_profile_publish(state, config, cmd_id, error, logout_after);
         return;
     }
     if publish_z {
         let parts = crate::parser::verbs::doc::z_tree_parts(&config.get_untracked());
         if parts.is_empty() {
-            fail_profile_publish(
-                state,
-                config,
-                cmd_id,
-                tf("doc-content-empty", &[("path", ".z")]),
-                logout_after,
-            );
-            return;
-        }
-        if let Err(error) = crate::parser::verbs::doc::publish_z_tree_and_select(
+            // An empty z tree cannot bootstrap a working profile. Clear any
+            // stale manifest reference so startup does not try to load one,
+            // warn the user, and publish the profile anyway.
+            config.update(|cfg| {
+                cfg.delete_subtree(".my.z");
+            });
+            let cfg_after = config.get_untracked();
+            if let Err(error) = crate::config::persist_config(&username, &cfg_after).await {
+                fail_profile_publish(state, config, cmd_id, error, logout_after);
+                return;
+            }
+            state.push_error(t("profile-empty-z-warning"));
+        } else if let Err(error) = crate::parser::verbs::doc::publish_z_tree_and_select(
             &publisher, parts, &username, config,
         )
         .await
@@ -779,12 +773,9 @@ mod tests {
         );
     }
 
-    fn document_with_environment(
-        profile_cid: Option<&str>,
-        z_cid: Option<&str>,
-    ) -> ma_core::Document {
+    fn document_with_environment(profile_cid: Option<&str>) -> ma_core::Document {
         let bundle = SecretBundle::generate();
-        let mut ma = match profile_cid {
+        let ma = match profile_cid {
             Some(cid) => {
                 let profile = cid::Cid::try_from(cid)
                     .map_or_else(|_| Ipld::String(cid.to_string()), Ipld::Link);
@@ -792,11 +783,6 @@ mod tests {
             }
             None => MaExtension::new().kind("agent"),
         };
-        if let Some(cid) = z_cid {
-            let z =
-                cid::Cid::try_from(cid).map_or_else(|_| Ipld::String(cid.to_string()), Ipld::Link);
-            ma = ma.extra("z", z);
-        }
         bundle.build_document(ma).expect("document")
     }
 
@@ -865,14 +851,14 @@ mod tests {
 
     #[test]
     fn published_self_matches_own_did() {
-        let doc = document_with_environment(Some("bafyprofile"), None);
+        let doc = document_with_environment(Some("bafyprofile"));
 
         assert!(published_self_matches(&doc, &doc.id).is_ok());
     }
 
     #[test]
     fn published_self_rejects_wrong_did() {
-        let doc = document_with_environment(Some("bafyprofile"), None);
+        let doc = document_with_environment(Some("bafyprofile"));
 
         assert!(published_self_matches(&doc, "did:ma:other").is_err());
     }

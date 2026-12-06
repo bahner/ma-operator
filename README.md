@@ -216,15 +216,17 @@ selected runtime with:
 .ma
 ```
 
-Operator stores the new `.z` manifest reference in `.my.z` before serialising the
-profile. The final DID document therefore links both the encrypted profile and
-the same z manifest. The selected runtime is included as `ma.ma`, so another
-browser can recover the correct per-identity runtime before login.
+Running `.ma` publishes your `.z.*` script collection and its DAG-CBOR manifest
+automatically, then stores the new manifest CID in `.my.z` before serialising the
+profile. The DID document links only the encrypted profile (`ma.profile`); the z
+manifest reference lives exclusively in `.my.z` inside that encrypted profile.
+The selected runtime is included as `ma.ma`, so another browser can recover the
+correct per-identity runtime before login.
 
 The final `間` output is a completion receipt: local profile metadata has been
 persisted, every IPFS store request has succeeded, and the DID document has
-been resolved back with the new `ma.profile` and `ma.z` links. Any failure in
-that sequence is reported instead of printing `間`.
+been resolved back with the new `ma.profile` link. Any failure in that sequence
+is reported instead of printing `間`.
 
 ### What is ma-space?
 
@@ -243,29 +245,44 @@ changing your identity. Run `.enter` once more to return to the saved context.
 
 ## Scheme startup convention
 
-`.z.*` is Operator's explicitly publishable script collection. Do not store
-passwords, keys, or other secrets there. `.my.*` remains private profile state:
-the encrypted profile stores only `.my.z`, the selected z manifest reference,
-and identity publication repeats that selection as `ma.z` in the DID document.
+`.z.*` is Operator's explicitly publishable script collection and is still
+stored publicly on IPFS. Do not store passwords, keys, or other secrets there.
+`.my.*` remains private profile state: the encrypted profile stores only `.my.z`,
+the selected z manifest reference, and identity publication does not repeat that
+reference in the DID document.
 
 - `.z!publish <publisher>` publishes the direct `.z.*` source leaves and their
-   DAG-CBOR manifest, then stores its reference in `.my.z`.
-- On login Operator restores the encrypted profile first. Local `.z.*` sources
-   survive that merge; they are only replaced once the selected manifest has
-   been fetched and validated.
+   DAG-CBOR manifest, then stores its reference in `.my.z`. It remains available
+   for explicit public sharing.
+- `.ma` publishes the `.z.*` sources and their DAG-CBOR manifest automatically,
+   so you do not need to run `.z!publish` yourself. It writes the manifest CID to
+   `.my.z` before serialising the profile.
+- On login Operator restores and decrypts the encrypted profile first, reads
+   `.my.z`, then lazily fetches the manifest and replaces `.z.*`. Local `.z.*`
+   sources survive that merge; they are only replaced once the selected manifest
+   has been fetched and validated.
 - If the resolved DID document's `updatedAt` predates the local
    `.my.profile.published_at`, IPNS is lagging (or the final DID publish
    failed): the local profile is kept instead of being overwritten by the older
    remote copy.
-- If `.my.z` is absent it uses `ma.z` from the DID document, then an explicit
-   `?z=<manifest-cid>` as the final onboarding fallback. The manifest is fetched
+- If `.my.z` is absent, an explicit `?z=<manifest-cid>` is the only onboarding
+   fallback; there is no DID-document `ma.z` fallback. The manifest is fetched
    whether or not the trusted runtime answers; only `.z.scheme!eval` waits for a
    ready runtime.
 - Operator fetches the selected manifest and atomically replaces `.z.*` only after
    every entry is valid. The manifest must contain a non-empty `scheme` source.
+- An empty `.z` clears `.my.z` and prints a warning. A profile cannot work
+   without a zscheme source; see https://github.com/bahner/zscheme.
 - Before room entry, Operator queues `.z.scheme!eval` once when that source exists.
 - There is no automatic `.z.avatar` execution and no special parser mode for
    `.z.scheme`; it uses the ordinary local-script `!eval` flow.
+
+The z content remains publicly retrievable by anyone who learns the manifest CID.
+Omitting `ma.z` from the DID document means a party who can only resolve the DID
+and fetch the encrypted profile cannot see the manifest CID. However, the trusted
+runtime sees `from=did:…` alongside each stored CID, and IPFS providers or network
+observers can correlate traffic. `.z` is therefore not a secret store: never put
+passwords, keys, or other secrets in `.z`; keep them in `.my.*`.
 
 A `z=` link author is asking a new user to execute code with access to that
 user's local Operator state. Only use bootstrap links from a source you trust. The

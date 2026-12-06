@@ -43,11 +43,12 @@ The idea was: when `.use @actor` activates, load the remote actor's zscheme file
 The explicit `?z=<manifest-cid>` onboarding bootstrap is distinct from this
 rejected feature. It is a one-time trust decision encoded by the URL author,
 accepted only when the profile has no `.my.z` manifest selection. Operator first
-restores the encrypted profile, then falls back to DID `ma.z`, then to `?z=`.
-It fetches the DAG-CBOR manifest produced by `.z!publish`, requires a `scheme`
-entry, atomically replaces `.z.*`, and uses the ordinary `.z.scheme!eval`
-startup path. Seed failure
-does not block login, `ma`, or `enter`.
+restores the encrypted profile and reads `.my.z`, then uses `?z=` only when
+`.my.z` is absent; there is no DID-document `ma.z` fallback. It fetches the
+DAG-CBOR manifest produced by `.z!publish` (or automatically by `.ma`), requires
+a `scheme` entry, atomically replaces `.z.*`, and uses the ordinary
+`.z.scheme!eval` startup path. Seed failure does not block login, `ma`, or
+`enter`.
 
 
 `operator` is a browser-based actor workstation compiled to WASM.
@@ -511,8 +512,10 @@ it is needed to decrypt incoming messages.
 ### Profile blob — always encrypted
 
 The published profile blob (`.ma` / `.keymaker` publish) bundles the encrypted
-`SecretBundle` export together with the `.my.*` config. The whole blob is
-encrypted again with a passphrase-derived key (`src/profile_crypto.rs`):
+`SecretBundle` export together with the `.my.*` config, including the `.my.z`
+manifest pointer. The z sources themselves remain public IPFS content and are
+not part of the encrypted blob. The whole blob is encrypted again with a
+passphrase-derived key (`src/profile_crypto.rs`):
 
 - KDF: PBKDF2-HMAC-SHA256, fixed salt `zion-profile-v1`, 50 000 rounds
 - Cipher: XChaCha20-Poly1305 (24-byte nonce prepended)
@@ -543,7 +546,21 @@ Commands:
 - `.ma: did:ma:trustedruntime` selects a bare runtime DID without network discovery.
 - `.ma: claim [port]` explicitly claims and discovers localhost, default port 5003,
   then stores the discovered bare DID as the trusted runtime.
-- `.ma` pings the selected runtime and publishes the full profile and DID document.
+- `.ma` pings the selected runtime, publishes the direct `.z.*` sources and their
+  DAG-CBOR manifest automatically, and stores the manifest CID in `.my.z` before
+  serialising the profile. It then publishes the encrypted profile and DID
+  document. You do not need to run `.z!publish` manually; `.z!publish` remains
+  available for explicit public sharing.
+
+The DID document includes only the encrypted profile link (`ma.profile`); it does
+not include a `ma.z` field. The z manifest reference lives only in `.my.z` inside
+the encrypted profile. Startup restores and decrypts the profile, reads `.my.z`,
+then lazily fetches the manifest and replaces `.z.*`. When `.my.z` is absent,
+`?z=<manifest-cid>` is the only onboarding fallback.
+
+An empty `.z` clears `.my.z` and prints a warning. `.ma` still publishes the
+profile, while `.z!publish` fails the command. A profile cannot work without a
+zscheme source; see https://github.com/bahner/zscheme.
 
 Normal startup never probes localhost. Landing resolves the entered identity's
 DID document and prefers its valid `ma.ma`; a valid `?ma=` DID is only selected
@@ -649,6 +666,8 @@ on nested reactive closures).
   - `ma.type = "agent"` (via `MaExtension::kind("agent")`)
   - `ma.lang = <lang>` — from `SESSION_LANG`, only if set
   - `ma.services` — iroh transport strings for inbox
+  - no `ma.z` field — the z manifest reference is carried only in `.my.z` inside
+    the encrypted profile
 
 ---
 
@@ -885,6 +904,14 @@ never be inferred from a fetched value or bypassed.
 All secret key material lives in `SecretBundle`, encrypted with the
 user's passphrase. Keys are decrypted into thread-locals at login and
 never written out again.
+
+`.z.*` content is public but not DID-linked: the DID document contains no `ma.z`,
+so resolving the DID and fetching the encrypted profile does not reveal the
+manifest CID. It is not secret, however. The trusted runtime sees `from=did:…`
+alongside each stored CID, and IPFS providers or network observers can correlate
+traffic. Never store passwords, keys, or other secrets in `.z`; use `.my.*`.
+An empty `.z` clears `.my.z` and prints a warning linking to
+https://github.com/bahner/zscheme.
 
 ---
 
