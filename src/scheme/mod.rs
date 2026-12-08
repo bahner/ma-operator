@@ -424,9 +424,12 @@ async fn eval_span(span: &str, env: Env, ctx: Ctx) -> Result<SchemeVal, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::OperatorConfig, state::AppState};
+    use crate::{
+        config::OperatorConfig,
+        state::{AppState, PlaceView, PresenceEntry},
+    };
     use futures::executor::block_on;
-    use leptos::prelude::{Owner, RwSignal};
+    use leptos::prelude::{GetUntracked, Owner, RwSignal};
 
     #[test]
     fn needs_expansion_ignores_single_quoted_parentheses() {
@@ -558,5 +561,284 @@ mod tests {
         let expanded = block_on(expand("@ma/kinds: (begin KINDS_CID)", &state, config))
             .expect("expansion succeeds");
         assert_eq!(expanded, "@ma/kinds: /ipfs/bafyexample");
+    }
+
+    const OPERATOR_ZSCHEME_FIXTURE: &str = r#"
+(define (operator-ui-string value)
+  (if (string? value) value ""))
+
+(define (ui-place name description)
+  (#.my.ui!place
+    (shell-quote (operator-ui-string name))
+    (shell-quote (operator-ui-string description))))
+
+(define (ui-presence actor name nick)
+  (#.my.ui!presence
+    (shell-quote (operator-ui-string actor))
+    (shell-quote (operator-ui-string name))
+    (shell-quote (operator-ui-string nick))))
+
+(define (ui-presence-clear)
+  (#.my.ui!presence-clear))
+
+(define (ui-presence-remove actor)
+  (#.my.ui!remove (shell-quote (operator-ui-string actor))))
+
+(define (ui-clear)
+  (#.my.ui!clear))
+"#;
+
+    fn load_ui_fixture(state: &AppState, config: RwSignal<OperatorConfig>) {
+        block_on(load_content(OPERATOR_ZSCHEME_FIXTURE, state, config))
+            .expect("operator.zscheme fixture loads");
+    }
+
+    fn eval_ui(line: &str, state: &AppState, config: RwSignal<OperatorConfig>) {
+        block_on(eval_standalone(line, state, config))
+            .expect("UI helper evaluates")
+            .expect("UI helper is a standalone expression");
+    }
+
+    #[test]
+    fn init_session_env_does_not_inject_the_operator_zscheme_helpers() {
+        init_session_env();
+
+        assert!(get_env().get("ui-place").is_none());
+        assert!(get_env().get("ui-presence").is_none());
+        assert!(get_env().get("ui-presence-clear").is_none());
+        assert!(get_env().get("ui-presence-remove").is_none());
+        assert!(get_env().get("ui-clear").is_none());
+    }
+
+    #[test]
+    fn ui_place_helper_updates_the_place_view() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+        load_ui_fixture(&state, config);
+
+        eval_ui("(ui-place \"Garden\" \"A quiet place\")", &state, config);
+
+        assert_eq!(
+            state.place_view.get_untracked(),
+            Some(PlaceView {
+                name: "Garden".to_string(),
+                description: "A quiet place".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn ui_place_helper_preserves_empty_fields() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+        load_ui_fixture(&state, config);
+
+        eval_ui("(ui-place \"\" \"only description\")", &state, config);
+        assert_eq!(
+            state.place_view.get_untracked(),
+            Some(PlaceView {
+                name: String::new(),
+                description: "only description".to_string(),
+            })
+        );
+
+        eval_ui("(ui-place \"Garden\" \"\")", &state, config);
+        assert_eq!(
+            state.place_view.get_untracked(),
+            Some(PlaceView {
+                name: "Garden".to_string(),
+                description: String::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn ui_place_helper_tolerates_nil_and_non_string_fields() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+        load_ui_fixture(&state, config);
+
+        eval_ui("(ui-place nil \"desc\")", &state, config);
+        assert_eq!(
+            state.place_view.get_untracked(),
+            Some(PlaceView {
+                name: String::new(),
+                description: "desc".to_string(),
+            })
+        );
+
+        eval_ui("(ui-place 42 \"desc\")", &state, config);
+        assert_eq!(
+            state.place_view.get_untracked(),
+            Some(PlaceView {
+                name: String::new(),
+                description: "desc".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn ui_place_helper_round_trips_spaces_apostrophes_at_and_backslashes() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+        load_ui_fixture(&state, config);
+
+        eval_ui(
+            "(ui-place \"C:\\\\tmp\" \"Lars' place @ home\")",
+            &state,
+            config,
+        );
+
+        assert_eq!(
+            state.place_view.get_untracked(),
+            Some(PlaceView {
+                name: r"C:\tmp".to_string(),
+                description: "Lars' place @ home".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn ui_presence_helper_replaces_the_same_actor() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+        load_ui_fixture(&state, config);
+
+        eval_ui(
+            "(ui-presence \"did:ma:alice\" \"Alice\" \"alice\")",
+            &state,
+            config,
+        );
+        eval_ui(
+            "(ui-presence \"did:ma:alice\" \"Alice\" \"ali\")",
+            &state,
+            config,
+        );
+
+        let entries = state.presence_entries.get_untracked();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0],
+            PresenceEntry {
+                actor: "did:ma:alice".to_string(),
+                name: "Alice".to_string(),
+                nick: "ali".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn ui_presence_helper_tolerates_nil_name_and_nick() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+        load_ui_fixture(&state, config);
+
+        eval_ui("(ui-presence \"did:ma:alice\" nil nil)", &state, config);
+
+        let entries = state.presence_entries.get_untracked();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0],
+            PresenceEntry {
+                actor: "did:ma:alice".to_string(),
+                name: String::new(),
+                nick: String::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn ui_presence_helper_round_trips_names_with_spaces() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+        load_ui_fixture(&state, config);
+
+        eval_ui(
+            "(ui-presence \"did:ma:bob#workshop\" \"Bob the Builder\" \"bob\")",
+            &state,
+            config,
+        );
+
+        let entries = state.presence_entries.get_untracked();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].actor, "did:ma:bob#workshop");
+        assert_eq!(entries[0].name, "Bob the Builder");
+    }
+
+    #[test]
+    fn ui_presence_clear_helper_empties_presence() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+        load_ui_fixture(&state, config);
+
+        eval_ui(
+            "(ui-presence \"did:ma:alice\" \"Alice\" \"alice\")",
+            &state,
+            config,
+        );
+        eval_ui("(ui-presence-clear)", &state, config);
+
+        assert_eq!(state.presence_entries.get_untracked(), Vec::new());
+    }
+
+    #[test]
+    fn ui_presence_remove_helper_removes_exact_actor() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+        load_ui_fixture(&state, config);
+
+        eval_ui(
+            "(ui-presence \"did:ma:alice\" \"Alice\" \"alice\")",
+            &state,
+            config,
+        );
+        eval_ui(
+            "(ui-presence \"did:ma:bob\" \"Bob\" \"bob\")",
+            &state,
+            config,
+        );
+        eval_ui("(ui-presence-remove \"did:ma:alice\")", &state, config);
+
+        let entries = state.presence_entries.get_untracked();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].actor, "did:ma:bob");
+    }
+
+    #[test]
+    fn ui_clear_helper_clears_place_and_presence() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+        load_ui_fixture(&state, config);
+
+        eval_ui("(ui-place \"Garden\" \"A quiet place\")", &state, config);
+        eval_ui(
+            "(ui-presence \"did:ma:alice\" \"Alice\" \"alice\")",
+            &state,
+            config,
+        );
+        eval_ui("(ui-clear)", &state, config);
+
+        assert_eq!(state.place_view.get_untracked(), None);
+        assert_eq!(state.presence_entries.get_untracked(), Vec::new());
     }
 }

@@ -13,6 +13,9 @@ use std::{cell::RefCell, rc::Rc};
 
 use crate::{config::OperatorConfig, parser::command, state::AppState};
 
+const UI_BRIDGE_PATH: &str = ".my.ui";
+const UI_BRIDGE_ERROR: &str = ".my.ui is operator's read-only UI host ABI, not a config path; the supported verbs are place, presence, presence-clear, remove, and clear. Friendly helpers come from zscheme's operator.zscheme";
+
 // Re-exports used by scheme/mod.rs and callers outside this module.
 pub use ma_zscheme::host::Ctx;
 
@@ -34,44 +37,55 @@ impl SchemeCtx for EvalCtx {
         let cfg = self.config.get_untracked();
         match parse(cmd, &cfg) {
             Err(e) => Err(SchemeErr::MaError(e)),
-            Ok(Command::LocalCrud { path, op, .. }) => match op {
-                DotOp::Get => {
-                    if let Some(val) = cfg.get(&path) {
-                        Ok(SchemeVal::Str(val.to_string()))
-                    } else {
-                        let pairs = cfg.list(&path);
-                        if pairs.is_empty() {
-                            Err(SchemeErr::MaError(format!("no value at {path}")))
+            Ok(Command::LocalCrud { path, op, args }) => {
+                if path == UI_BRIDGE_PATH {
+                    return match op {
+                        DotOp::Meta(verb) => self.handle_ui_verb(&verb, &args),
+                        _ => Err(SchemeErr::MaError(UI_BRIDGE_ERROR.to_string())),
+                    };
+                }
+                if path.starts_with(".my.ui.") {
+                    return Err(SchemeErr::MaError(UI_BRIDGE_ERROR.to_string()));
+                }
+                match op {
+                    DotOp::Get => {
+                        if let Some(val) = cfg.get(&path) {
+                            Ok(SchemeVal::Str(val.to_string()))
                         } else {
-                            Ok(SchemeVal::List(
-                                pairs
-                                    .into_iter()
-                                    .map(|(k, _)| SchemeVal::Str(k.to_string()))
-                                    .collect(),
-                            ))
+                            let pairs = cfg.list(&path);
+                            if pairs.is_empty() {
+                                Err(SchemeErr::MaError(format!("no value at {path}")))
+                            } else {
+                                Ok(SchemeVal::List(
+                                    pairs
+                                        .into_iter()
+                                        .map(|(k, _)| SchemeVal::Str(k.to_string()))
+                                        .collect(),
+                                ))
+                            }
                         }
                     }
+                    DotOp::Set(val) => {
+                        self.config.update(|c| c.set(&path, &val));
+                        self.refresh_focus(&path);
+                        Ok(SchemeVal::Nil)
+                    }
+                    DotOp::Delete => {
+                        self.config.update(|c| {
+                            c.delete_subtree(&path);
+                        });
+                        self.refresh_focus(&path);
+                        Ok(SchemeVal::Nil)
+                    }
+                    // Side-effect verbs are queued back to the terminal input.
+                    DotOp::Meta(_) => {
+                        self.state
+                            .input_queue
+                            .update(|q| q.push_back(cmd.to_string()));
+                        Ok(SchemeVal::Nil)
+                    }
                 }
-                DotOp::Set(val) => {
-                    self.config.update(|c| c.set(&path, &val));
-                    self.refresh_focus(&path);
-                    Ok(SchemeVal::Nil)
-                }
-                DotOp::Delete => {
-                    self.config.update(|c| {
-                        c.delete_subtree(&path);
-                    });
-                    self.refresh_focus(&path);
-                    Ok(SchemeVal::Nil)
-                }
-                // Side-effect verbs are queued back to the terminal input.
-                DotOp::Meta(_) => {
-                    self.state
-                        .input_queue
-                        .update(|q| q.push_back(cmd.to_string()));
-                    Ok(SchemeVal::Nil)
-                }
-            },
+            }
             Ok(_) => Err(SchemeErr::MaError(format!(
                 "expected a local .my or .ma.ctx path, got: {cmd}"
             ))),
@@ -267,15 +281,163 @@ impl SchemeCtx for EvalCtx {
 impl EvalCtx {
     fn refresh_focus(&self, path: &str) {
         if path.starts_with(".my.ctx") {
+            if path == ".my.ctx.room" || path == ".my.ctx" {
+                self.state.clear_ui_view();
+            }
             crate::eval::apply_ctx_focus(&self.config.get_untracked(), &self.state);
         }
+    }
+
+    /// Apply one `.my.ui!verb` host ABI call.  These verbs only update
+    /// ephemeral session signals; they never touch `OperatorConfig`.
+    fn handle_ui_verb(&self, verb: &str, args: &[String]) -> Result<SchemeVal, SchemeErr> {
+        match verb {
+            "place" => {
+                ui_expect_arity("place", args, 2)?;
+                self.state
+                    .set_place_view(args[0].as_str(), args[1].as_str());
+                Ok(SchemeVal::Nil)
+            }
+            "presence" => {
+                ui_expect_arity("presence", args, 3)?;
+                if args[0].trim().is_empty() {
+                    return Err(SchemeErr::MaError(
+                        ".my.ui!presence is operator's UI host ABI and requires a non-empty actor; friendly helpers come from zscheme's operator.zscheme".to_string(),
+                    ));
+                }
+                self.state.upsert_presence(
+                    args[0].as_str(),
+                    args[1].as_str(),
+                    args[2].as_str(),
+                );
+                Ok(SchemeVal::Nil)
+            }
+            "presence-clear" => {
+                ui_expect_arity("presence-clear", args, 0)?;
+                self.state.clear_presence();
+                Ok(SchemeVal::Nil)
+            }
+            "remove" => {
+                ui_expect_arity("remove", args, 1)?;
+                self.state.remove_presence(args[0].as_str());
+                Ok(SchemeVal::Nil)
+            }
+            "clear" => {
+                ui_expect_arity("clear", args, 0)?;
+                self.state.clear_ui_view();
+                Ok(SchemeVal::Nil)
+            }
+            unknown => Err(SchemeErr::MaError(format!(
+                "unknown .my.ui verb ‘{unknown}’; operator's UI host ABI supports place, presence, presence-clear, remove, and clear. Friendly helpers come from zscheme's operator.zscheme"
+            ))),
+        }
+    }
+}
+
+fn ui_expect_arity(verb: &str, args: &[String], expected: usize) -> Result<(), SchemeErr> {
+    if args.len() == expected {
+        Ok(())
+    } else {
+        Err(SchemeErr::MaError(format!(
+            ".my.ui!{verb} is operator's UI host ABI and expects {expected} argument(s), got {}; friendly helpers come from zscheme's operator.zscheme",
+            args.len()
+        )))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use leptos::prelude::GetUntracked;
+    use leptos::prelude::{GetUntracked, Owner};
+
+    fn ui_abi_context() -> (Owner, EvalCtx) {
+        let owner = Owner::new();
+        crate::scheme::init_session_env();
+        (
+            owner,
+            EvalCtx {
+                state: AppState::new(),
+                config: RwSignal::new(OperatorConfig::default()),
+            },
+        )
+    }
+
+    #[test]
+    fn ui_host_abi_place_accepts_shell_quoted_arguments() {
+        let (_owner, ctx) = ui_abi_context();
+
+        let value = futures::executor::block_on(crate::scheme::eval_standalone(
+            "(#.my.ui!place (shell-quote \"Garden\") (shell-quote \"A quiet place\"))",
+            &ctx.state,
+            ctx.config,
+        ))
+        .expect("UI host ABI expression evaluates")
+        .expect("UI host ABI expression is standalone");
+
+        assert!(matches!(value, SchemeVal::Nil));
+        assert_eq!(
+            ctx.state.place_view.get_untracked(),
+            Some(crate::state::PlaceView {
+                name: "Garden".to_string(),
+                description: "A quiet place".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn ui_host_abi_place_preserves_empty_arguments() {
+        let (_owner, ctx) = ui_abi_context();
+
+        futures::executor::block_on(crate::scheme::eval_standalone(
+            "(#.my.ui!place (shell-quote \"\") (shell-quote \"only description\"))",
+            &ctx.state,
+            ctx.config,
+        ))
+        .expect("UI host ABI expression evaluates")
+        .expect("UI host ABI expression is standalone");
+
+        assert_eq!(
+            ctx.state.place_view.get_untracked(),
+            Some(crate::state::PlaceView {
+                name: String::new(),
+                description: "only description".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn ui_host_abi_presence_accepts_three_arguments() {
+        let (_owner, ctx) = ui_abi_context();
+
+        futures::executor::block_on(crate::scheme::eval_standalone(
+            "(#.my.ui!presence (shell-quote \"did:ma:alice\") (shell-quote \"Alice\") (shell-quote \"alice\"))",
+            &ctx.state,
+            ctx.config,
+        ))
+        .expect("UI host ABI expression evaluates")
+        .expect("UI host ABI expression is standalone");
+
+        let entries = ctx.state.presence_entries.get_untracked();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].actor, "did:ma:alice");
+        assert_eq!(entries[0].name, "Alice");
+        assert_eq!(entries[0].nick, "alice");
+    }
+
+    #[test]
+    fn ui_host_abi_rejects_wrong_arity_with_helper_hint() {
+        let (_owner, ctx) = ui_abi_context();
+
+        let error = futures::executor::block_on(crate::scheme::eval_standalone(
+            "(#.my.ui!place (shell-quote \"Garden\"))",
+            &ctx.state,
+            ctx.config,
+        ))
+        .expect_err("wrong arity is rejected");
+
+        assert!(error.contains("operator's UI host ABI"));
+        assert!(error.contains("operator.zscheme"));
+    }
 
     #[test]
     fn scheme_ctx_setter_updates_focus_prompt_location() {

@@ -29,6 +29,7 @@ use crate::{
 pub(crate) fn perform_logout(state: &AppState, config: RwSignal<OperatorConfig>) {
     transport::disconnect();
     crate::scheme::reset_session_env();
+    state.clear_ui_view();
     state.secret_dialog.set(false);
     config.update(|cfg| {
         cfg.delete_subtree(".ma");
@@ -664,6 +665,7 @@ fn handle_leave(state: &AppState, config: RwSignal<OperatorConfig>) {
         });
     }
     state.focus_actor.set(None);
+    state.clear_ui_view();
 }
 
 fn did_enter_args<'a>(nick: Option<&'a str>, inventory: Option<&'a str>) -> Vec<&'a str> {
@@ -817,6 +819,9 @@ fn handle_dot_set(
     config.update(|c| c.set(path, &value));
     // Reactive: .my.ctx.* writes rebuild the prompt immediately.
     if path.starts_with(".my.ctx") {
+        if path == ".my.ctx.room" && cfg.get(".my.ctx.room") != Some(value.as_str()) {
+            state.clear_ui_view();
+        }
         let cfg = config.get_untracked();
         apply_ctx_focus(&cfg, state);
     }
@@ -875,6 +880,12 @@ fn handle_dot_delete(
         return;
     }
     let cfg = config.get_untracked();
+    if path == ".my.ctx" || path.starts_with(".my.ctx.") {
+        if path == ".my.ctx.room" || path == ".my.ctx" {
+            state.clear_ui_view();
+        }
+        apply_ctx_focus(&cfg, state);
+    }
     let uname = username.to_string();
     let state2 = state.clone();
     let path_owned = path.to_string();
@@ -995,6 +1006,9 @@ fn find_link_ancestor(path: &str, cfg: &crate::config::OperatorConfig) -> Option
 ///
 /// Called after any write to `.my.ctx.*` and at login to restore the prompt.
 pub(crate) fn apply_ctx_focus(cfg: &OperatorConfig, state: &AppState) {
+    if cfg.get(".my.ctx.room").is_none_or(str::is_empty) {
+        state.clear_ui_view();
+    }
     let Some(runtime) = cfg.get(".my.ctx.runtime").filter(|s| !s.is_empty()) else {
         state.focus_actor.set(None);
         return;

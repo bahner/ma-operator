@@ -331,33 +331,44 @@ fn shell_split_inner(s: &str, cfg: Option<&OperatorConfig>) -> Result<Vec<String
     let mut current_is_literal = false;
     let mut quote: Option<char> = None;
     let mut escaped = false;
+    let mut has_token = false;
     for ch in s.chars() {
         if escaped {
             current.push(ch);
             current_is_literal = true;
             escaped = false;
+            has_token = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else if q == '\'' {
+                // Backslashes are literal inside single quotes (POSIX).
+                current.push(ch);
+                current_is_literal = true;
+                has_token = true;
+            } else if ch == '\\' {
+                escaped = true;
+            } else {
+                current.push(ch);
+                current_is_literal = true;
+                has_token = true;
+            }
             continue;
         }
         if ch == '\\' {
             escaped = true;
             continue;
         }
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            } else {
-                current.push(ch);
-                current_is_literal = true;
-            }
-            continue;
-        }
         if ch == '"' || ch == '\'' {
             quote = Some(ch);
             current_is_literal = true;
+            has_token = true;
             continue;
         }
         if ch.is_whitespace() {
-            if !current.is_empty() {
+            if has_token {
                 push_shell_word(
                     &mut words,
                     std::mem::take(&mut current),
@@ -365,10 +376,12 @@ fn shell_split_inner(s: &str, cfg: Option<&OperatorConfig>) -> Result<Vec<String
                     cfg,
                 )?;
                 current_is_literal = false;
+                has_token = false;
             }
             continue;
         }
         current.push(ch);
+        has_token = true;
     }
     if let Some(q) = quote {
         return Err(format!("unclosed quote {q}"));
@@ -376,8 +389,9 @@ fn shell_split_inner(s: &str, cfg: Option<&OperatorConfig>) -> Result<Vec<String
     if escaped {
         current.push('\\');
         current_is_literal = true;
+        has_token = true;
     }
-    if !current.is_empty() {
+    if has_token {
         push_shell_word(&mut words, current, current_is_literal, cfg)?;
     }
     Ok(words)
@@ -622,6 +636,18 @@ mod tests {
             shell_split(r"make thing 'Lars'\'' lamp'").unwrap(),
             vec!["make", "thing", "Lars' lamp"]
         );
+    }
+
+    #[test]
+    fn shell_split_keeps_single_quoted_backslashes_literal() {
+        assert_eq!(shell_split(r"'C:\tmp'").unwrap(), vec![r"C:\tmp"]);
+        assert_eq!(shell_split(r"'ends\'").unwrap(), vec![r"ends\"]);
+    }
+
+    #[test]
+    fn shell_split_preserves_empty_quoted_words() {
+        assert_eq!(shell_split("''").unwrap(), vec![""]);
+        assert_eq!(shell_split("a '' b").unwrap(), vec!["a", "", "b"]);
     }
 
     #[test]

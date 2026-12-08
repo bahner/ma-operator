@@ -26,6 +26,7 @@ mod eval;
 mod gateway;
 mod help;
 mod http;
+mod hud;
 mod i18n;
 mod identity;
 mod inbox_poll;

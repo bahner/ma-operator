@@ -273,6 +273,7 @@ fn handle_did_entry_reply(
     // A room only forgets a child when told, so capture the outgoing room here
     // and say goodbye once this entry has committed.
     let previous_room = previous_room_to_leave(&config.get_untracked(), &entry.parent);
+    state.clear_ui_view();
 
     config.update(|cfg| {
         cfg.set(".my.ctx.runtime", runtime);

@@ -68,6 +68,23 @@ pub struct FocusMode {
     pub prompt: String,
 }
 
+/// Ephemeral place header shown by the UI.  Supplied by zscheme through the
+/// `.my.ui` bridge; never written to `OperatorConfig`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaceView {
+    pub name: String,
+    pub description: String,
+}
+
+/// One ephemeral presence entry supplied by zscheme through the `.my.ui`
+/// bridge; never written to `OperatorConfig`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresenceEntry {
+    pub actor: String,
+    pub name: String,
+    pub nick: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingEnter {
     pub cmd_id: Option<u64>,
@@ -265,6 +282,10 @@ pub struct AppState {
     pub entries: RwSignal<Vec<Entry>>,
     pub history: RwSignal<Vec<String>>,
     pub focus_actor: RwSignal<Option<FocusMode>>,
+    /// Ephemeral place header supplied by zscheme for the current session.
+    pub place_view: RwSignal<Option<PlaceView>>,
+    /// Ephemeral presence list supplied by zscheme for the current session.
+    pub presence_entries: RwSignal<Vec<PresenceEntry>>,
     pub pending_enter: RwSignal<Option<PendingEnter>>,
     pub ctx_recovery_runtime: RwSignal<Option<String>>,
     pub screensaver: RwSignal<bool>,
@@ -320,6 +341,8 @@ impl AppState {
             entries: RwSignal::new(Vec::new()),
             history: RwSignal::new(Vec::new()),
             focus_actor: RwSignal::new(None),
+            place_view: RwSignal::new(None),
+            presence_entries: RwSignal::new(Vec::new()),
             pending_enter: RwSignal::new(None),
             ctx_recovery_runtime: RwSignal::new(None),
             screensaver: RwSignal::new(false),
@@ -352,6 +375,63 @@ impl AppState {
 
     pub fn was_cancelled_since(&self, epoch: u64) -> bool {
         self.cancel_epoch.get_untracked() != epoch
+    }
+
+    // ── Ephemeral UI view ────────────────────────────────────────────────
+
+    /// Set the place header.  An all-blank name and description clear it.
+    pub fn set_place_view(&self, name: impl Into<String>, description: impl Into<String>) {
+        let name = name.into();
+        let description = description.into();
+        if name.trim().is_empty() && description.trim().is_empty() {
+            self.place_view.set(None);
+        } else {
+            self.place_view.set(Some(PlaceView { name, description }));
+        }
+    }
+
+    pub fn clear_place_view(&self) {
+        self.place_view.set(None);
+    }
+
+    pub fn clear_presence(&self) {
+        self.presence_entries.set(Vec::new());
+    }
+
+    /// Insert or replace one presence entry.  A blank actor is ignored.
+    pub fn upsert_presence(
+        &self,
+        actor: impl Into<String>,
+        name: impl Into<String>,
+        nick: impl Into<String>,
+    ) {
+        let actor = actor.into();
+        if actor.trim().is_empty() {
+            return;
+        }
+        let entry = PresenceEntry {
+            actor: actor.clone(),
+            name: name.into(),
+            nick: nick.into(),
+        };
+        self.presence_entries.update(move |entries| {
+            if let Some(existing) = entries.iter_mut().find(|existing| existing.actor == actor) {
+                *existing = entry;
+            } else {
+                entries.push(entry);
+            }
+        });
+    }
+
+    pub fn remove_presence(&self, actor: &str) {
+        self.presence_entries
+            .update(|entries| entries.retain(|entry| entry.actor != actor));
+    }
+
+    /// Clear both ephemeral UI collections.
+    pub fn clear_ui_view(&self) {
+        self.clear_place_view();
+        self.clear_presence();
     }
 
     pub fn cancel_jobs(&self) {

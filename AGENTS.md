@@ -119,6 +119,8 @@ src/
   landing.rs            — identity creation, bundle import/export, login,
                           IPFS gateway config tab
   editor.rs             — CodeMirror 6 modal (Standard / View / Reply modes)
+  hud.rs                — place header, presence panel, document title, and
+                          name-format / placement helpers
   screensaver.rs        — idle screensaver
   terminal.rs           — main REPL: input, output, DotOp dispatch,
                           lazy DID/CID traversal, HELP_TEXT
@@ -183,6 +185,12 @@ Makefile
       Kubo gateway (local or remote; default by serving host), with the vendored
       ~1.3 MB shim loaded lazily and automatic fallback to public when the
       gateway is down
+- [x] Place HUD — the current place name in the browser tab, an optional
+      place-description header, and a presence column populated from
+      zscheme's authoritative children snapshot.  Switched by
+      `.my.config.header.enabled` and `.my.config.presence.enabled`; presence
+      placement and name format are configurable and the editor yields a
+      conflicting slot to presence
 
 ## Pending / not yet implemented
 
@@ -279,6 +287,33 @@ Local paths in Scheme source use `#.my.path` syntax. Operator's terminal dot
 grammar remains unchanged: users type `.my.path` normally outside Scheme
 parentheses. Bare dot paths are rejected only as Scheme list heads. The
 evaluator strips `#` at the internal `SchemeCtx::eval_dot` boundary.
+
+### UI presentation bridge
+
+Operator exposes a thin, read-only host ABI at the reserved `.my.ui` path.
+`EvalCtx::eval_dot` intercepts it before config CRUD, and the verbs take
+ordinary shell-quoted arguments:
+
+| Form | Arity | Effect |
+|---|---|---|
+| `.my.ui!place <name> <description>` | 2 | sets the current place header and tab title |
+| `.my.ui!presence <actor> <name> <nick>` | 3 | inserts or replaces one presence entry; a blank actor is rejected |
+| `.my.ui!presence-clear` | 0 | empties the presence list |
+| `.my.ui!remove <actor>` | 1 | removes that actor from presence |
+| `.my.ui!clear` | 0 | clears both the place view and presence |
+
+The friendly helpers `(ui-place ...)`, `(ui-presence ...)`,
+`(ui-presence-clear)`, `(ui-presence-remove ...)`, and `(ui-clear)` are not
+injected by operator. They live in zscheme's `lib/operator.zscheme` and are
+intended to be included from an ordinary `.z.scheme` as `.z.operator`; operator
+does not inject or require them.
+
+This state is ephemeral: it is never written to `OperatorConfig` or persisted,
+and it is cleared on leaving, changing room, logout, and startup restore.
+Zscheme owns world interpretation and must pass the room's authoritative
+`children` snapshot via `(ui-presence …)`, together with any place name and
+description. Operator only renders the supplied data; it never fetches or
+derives room state itself.
 
 ### Example
 
@@ -981,6 +1016,24 @@ https://github.com/bahner/zscheme.
 
 `.my.config.ma.timeout` is the maximum `.ma` publication wait in seconds
 (default `120`). `.ma` prints the effective duration before publishing.
+
+Place HUD keys:
+
+```
+.my.config.header.enabled          "true" default; trimmed, case-insensitive "true" shows the header
+.my.config.presence.enabled        "true" default; same parsing controls the presence panel
+.my.config.presence.placement      "right" default; right | left | bottom (anything else -> right)
+.my.config.presence.name_format    "nick" default; nick | name | nick-name | name-nick
+                                   also accepts "nick (name)" and "name (nick)"; unknown -> nick
+```
+
+With `name_format`, empty fields are shown without parentheses, equal fields
+are not repeated, and two empty fields fall back to the actor DID/DID-URL.
+The header renders only the place description; the place name is used for the
+browser tab title.  Presence wins its placement slot: when the visible
+presence panel has the same placement as `.my.config.editor.placement`, the
+editor moves to `left` for a bottom presence or `bottom` for a left/right
+presence.  An invalid editor placement falls back to `bottom`.
 
 `.my.i18n` — BCP-47 language tag for this profile (e.g. `nb`, `zh-Hans`).
 Auto-seeded from `navigator.language` on first login if absent.

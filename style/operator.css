@@ -513,6 +513,23 @@ html, body {
  *   Two-column layout.  The editor column collapses to 0 when absent
  *   (uses :has() — supported in all modern browsers).
  */
+.terminal-shell {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    min-width: 0;
+}
+
+.terminal-body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+}
+
 .terminal {
     display: grid;
     grid-template-areas:
@@ -520,9 +537,10 @@ html, body {
         "editor"
         "input";
     grid-template-rows: 1fr auto auto;
-    height: 100vh;
-    height: 100dvh;
-    width: 100vw;
+    flex: 1;
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
 }
 
 /* ── Left placement ──────────────────────────────────────────────── */
@@ -539,8 +557,7 @@ html, body {
 }
 
 .terminal.placement-left .editor-panel {
-    height: 100vh;
-    height: 100dvh;
+    height: 100%;
     min-height: 0;
     border-top: none;
     border-right: 1px solid var(--colour-dimmed);
@@ -560,8 +577,7 @@ html, body {
 }
 
 .terminal.placement-right .editor-panel {
-    height: 100vh;
-    height: 100dvh;
+    height: 100%;
     min-height: 0;
     border-top: none;
     border-left: 1px solid var(--colour-dimmed);
@@ -591,6 +607,100 @@ html, body {
 
     .input-row {
         padding: 0.4rem 0.5rem;
+    }
+}
+
+/* ── Place header and presence panel ──────────────────────────────── */
+.place-header {
+    flex: 0 0 auto;
+    width: 100%;
+    padding: 0.5rem 1rem;
+    border-bottom: 1px solid var(--colour-border);
+    background: var(--colour-input-bg);
+    color: var(--colour-text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 30vh;
+    overflow-y: auto;
+}
+
+.place-header p {
+    margin: 0;
+}
+
+.presence-panel {
+    flex: 0 0 auto;
+    width: clamp(14rem, 20vw, 22rem);
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    border-left: 1px solid var(--colour-dimmed);
+    background: var(--colour-bg);
+    font-family: inherit;
+    font-size: inherit;
+}
+
+.terminal-shell.presence-left .presence-panel {
+    order: -1;
+    border-left: none;
+    border-right: 1px solid var(--colour-dimmed);
+}
+
+.terminal-shell.presence-bottom .terminal-body {
+    flex-direction: column;
+}
+
+.terminal-shell.presence-bottom .presence-panel {
+    width: 100%;
+    height: auto;
+    max-height: 30vh;
+    border-left: none;
+    border-top: 1px solid var(--colour-dimmed);
+}
+
+.presence-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.presence-entry {
+    display: flex;
+    align-items: baseline;
+    gap: 0.35em;
+    min-width: 0;
+    padding: 0.15rem 0.75rem;
+}
+
+.presence-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.presence-known {
+    flex: 0 0 auto;
+    color: var(--colour-replied);
+    font-weight: bold;
+}
+
+@media (max-width: 50em) {
+    .terminal-body {
+        flex-direction: column;
+    }
+
+    .presence-panel,
+    .terminal-shell.presence-left .presence-panel,
+    .terminal-shell.presence-right .presence-panel {
+        order: 0;
+        width: 100%;
+        height: auto;
+        max-height: 30vh;
+        border-top: 1px solid var(--colour-dimmed);
+        border-right: none;
+        border-left: none;
     }
 }
 

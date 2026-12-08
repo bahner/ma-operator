@@ -52,6 +52,10 @@ impl OperatorConfig {
             (".my.config.ma.timeout", "120"),
             (".my.config.editor.placement", "bottom"),
             (".my.config.editor.persistent", "false"),
+            (".my.config.header.enabled", "true"),
+            (".my.config.presence.enabled", "true"),
+            (".my.config.presence.placement", "right"),
+            (".my.config.presence.name_format", "nick"),
             (".my.ctx.tail.length", "100"),
         ];
         for (k, v) in &defaults {
@@ -72,9 +76,13 @@ impl OperatorConfig {
     }
 
     /// Read-only keys may not be written or deleted.
-    /// `.my` and `.my.identity` (including all children) are protected roots.
+    /// `.my`, `.my.identity`, and the `.my.ui` bridge namespace are protected
+    /// roots.
     pub fn is_read_only(key: &str) -> bool {
-        key == ".my" || key == ".my.identity" || key.starts_with(".my.identity.")
+        key == ".my"
+            || key == ".my.identity"
+            || key.starts_with(".my.identity.")
+            || Self::is_ui_bridge_key(key)
     }
 
     /// True if `key` is an exact leaf (a value is stored at that path).
@@ -312,6 +320,12 @@ impl OperatorConfig {
         k == ".my" || k.starts_with(".my.")
     }
 
+    /// True for the ephemeral `.my.ui` bridge namespace, which must never be
+    /// written to local persistence or the profile blob.
+    fn is_ui_bridge_key(k: &str) -> bool {
+        k == ".my.ui" || k.starts_with(".my.ui.")
+    }
+
     /// The canonical key for the last profile publish timestamp (RFC3339 UTC string).
     /// Compared against `Document.updated_at` on startup to detect IPNS staleness.
     pub const PROFILE_PUBLISHED_AT_KEY: &'static str = ".my.profile.published_at";
@@ -347,6 +361,9 @@ impl OperatorConfig {
     pub fn profile_to_nested_json(&self) -> serde_json::Value {
         let mut root = serde_json::Map::new();
         for (key, value) in &self.tree {
+            if Self::is_ui_bridge_key(key) {
+                continue;
+            }
             if let Some(path) = key.strip_prefix(".my.") {
                 let parts: Vec<&str> = path.split('.').collect();
                 Self::insert_nested(&mut root, &parts, value.clone());
@@ -393,6 +410,7 @@ impl OperatorConfig {
         self.tree.retain(|k, _| !Self::is_profile_key(k.as_str()));
         let mut flat = HashMap::new();
         Self::flatten_nested(".my", my, &mut flat);
+        flat.retain(|k, _| !Self::is_ui_bridge_key(k));
         let count = flat.len();
         self.tree.extend(flat);
         self.migrate_legacy_z_tree();
@@ -422,7 +440,11 @@ impl OperatorConfig {
         let tree = self
             .tree
             .iter()
-            .filter(|(k, _)| Self::is_profile_key(k.as_str()) && k.as_str() != ".my.aliases.ma")
+            .filter(|(k, _)| {
+                Self::is_profile_key(k.as_str())
+                    && k.as_str() != ".my.aliases.ma"
+                    && !Self::is_ui_bridge_key(k)
+            })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         Self { tree }
@@ -434,7 +456,9 @@ impl OperatorConfig {
             .tree
             .iter()
             .filter(|(k, _)| {
-                (k.starts_with(".my.") && k.as_str() != ".my.aliases.ma") || k.starts_with(".z.")
+                !Self::is_ui_bridge_key(k)
+                    && ((k.starts_with(".my.") && k.as_str() != ".my.aliases.ma")
+                        || k.starts_with(".z."))
             })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
@@ -577,8 +601,10 @@ pub async fn restore_config(username: &str) -> Result<OperatorConfig, String> {
         Some(json) => {
             let mut cfg = OperatorConfig::from_json(&json)?;
             cfg.migrate_slash_keys();
-            cfg.tree
-                .retain(|k, _| k.starts_with(".my.") || k.starts_with(".z."));
+            cfg.tree.retain(|k, _| {
+                (k.starts_with(".my.") || k.starts_with(".z."))
+                    && !OperatorConfig::is_ui_bridge_key(k)
+            });
             cfg.delete(".my.aliases.ma");
             cfg.set_defaults();
             let json = cfg.for_persistence().to_json()?;
@@ -649,6 +675,8 @@ mod tests {
         assert!(OperatorConfig::is_read_only(".my.identity"));
         assert!(OperatorConfig::is_read_only(".my.identity.did"));
         assert!(OperatorConfig::is_read_only(".my.identity.signing_key"));
+        assert!(OperatorConfig::is_read_only(".my.ui"));
+        assert!(OperatorConfig::is_read_only(".my.ui.foo"));
     }
 
     #[test]
@@ -656,6 +684,7 @@ mod tests {
         assert!(!OperatorConfig::is_read_only(".my.aliases.alice"));
         assert!(!OperatorConfig::is_read_only(".my.i18n"));
         assert!(!OperatorConfig::is_read_only(".my.gossip.topic"));
+        assert!(!OperatorConfig::is_read_only(".my.uix"));
     }
 
     // ── is_leaf / has_children / has_leaf_ancestor ────────────────────────
@@ -979,6 +1008,55 @@ mod tests {
         assert_eq!(persisted.get(".z.scheme"), Some("(define x 1)\n"));
         assert_eq!(persisted.get(".my.aliases.ma"), None);
         assert!(!persisted.has_children(".ma"));
+    }
+
+    #[test]
+    fn persistence_excludes_the_ephemeral_ui_bridge_namespace() {
+        let mut cfg = bare();
+        cfg.set(".my.ui.foo", "bar");
+        cfg.set(".my.ui", "bridge");
+        cfg.set(".my.i18n", "nb");
+
+        let persisted = cfg.for_persistence();
+        assert_eq!(persisted.get(".my.ui.foo"), None);
+        assert_eq!(persisted.get(".my.ui"), None);
+        assert_eq!(persisted.get(".my.i18n"), Some("nb"));
+
+        let profile_tree = cfg.for_profile();
+        assert_eq!(profile_tree.get(".my.ui.foo"), None);
+        assert_eq!(profile_tree.get(".my.ui"), None);
+        assert_eq!(profile_tree.get(".my.i18n"), Some("nb"));
+
+        let profile = cfg.profile_to_nested_json();
+        assert!(profile.get("ui").is_none());
+        assert_eq!(
+            profile.get("i18n").and_then(|value| value.as_str()),
+            Some("nb")
+        );
+    }
+
+    #[test]
+    fn profile_merge_ignores_the_ui_bridge_namespace() {
+        let mut cfg = bare();
+        let profile = serde_json::json!({
+            "username": "alice",
+            "my": {
+                "i18n": "nb",
+                "ui": {
+                    "foo": "bar"
+                }
+            }
+        });
+
+        let (count, username) = cfg
+            .merge_from_nested_profile(&profile)
+            .expect("profile merge");
+
+        assert_eq!(username, "alice");
+        assert_eq!(cfg.get(".my.i18n"), Some("nb"));
+        assert_eq!(cfg.get(".my.ui.foo"), None);
+        assert_eq!(cfg.get(".my.ui"), None);
+        assert_eq!(count, 1);
     }
 
     #[test]

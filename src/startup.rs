@@ -70,6 +70,7 @@ pub(crate) async fn startup_load_config(
     // Persisted ctx is an enter intent, not confirmed focus. Root will
     // repair and return the authoritative ctx after startup connect.
     state.focus_actor.set(None);
+    state.clear_ui_view();
     // Apply log level from config if set.
     if let Some(level) = cfg.get(".my.config.log.level") {
         crate::apply_log_level(level);

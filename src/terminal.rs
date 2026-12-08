@@ -9,6 +9,7 @@ use crate::{
     core::{CommandStatus, Entry, SystemKind},
     dispatch::run_dispatch_loop,
     editor::{EditorContext, EditorModal},
+    hud::{effective_editor_placement, presence_visible, PresencePlacement, EDITOR_PLACEMENT_KEY},
     inbox_poll::run_inbox_poll,
     parser::verbs::ma::run_ma_queue,
     startup::{startup_connect, startup_load_config, startup_load_history},
@@ -102,22 +103,55 @@ pub fn Terminal() -> impl IntoView {
         move |line: String| f(line)
     };
 
+    // Presence visibility and placement are shared by the shell classes and
+    // the editor placement fallback.
+    let focus_actor = state.focus_actor;
+    let presence_state = move || {
+        let cfg = config.get();
+        let visible = presence_visible(&cfg, focus_actor.get().is_some());
+        (visible, PresencePlacement::from_config(&cfg))
+    };
+    let presence_class = move |placement: PresencePlacement| {
+        let (visible, current) = presence_state();
+        visible && current == placement
+    };
+    let editor_placement = move || {
+        let cfg = config.get();
+        let (visible, presence) = presence_state();
+        effective_editor_placement(
+            cfg.get(EDITOR_PLACEMENT_KEY).unwrap_or("bottom"),
+            visible,
+            presence,
+        )
+    };
+
     view! {
-        <div class="terminal"
-             class:placement-left=move || config.get().get(".my.config.editor.placement").unwrap_or("bottom") == "left"
-             class:placement-right=move || config.get().get(".my.config.editor.placement").unwrap_or("bottom") == "right"
+        <div class="terminal-shell"
+             class:presence-left=move || presence_class(PresencePlacement::Left)
+             class:presence-right=move || presence_class(PresencePlacement::Right)
+             class:presence-bottom=move || presence_class(PresencePlacement::Bottom)
         >
-            <QrOverlay state=state.clone()/>
-            <crate::secret::SecretModal state=state.clone()/>
-            <EditorModal show=show_editor config=config on_eval=eval_lines/>
-            <OutputPane state=state.clone()/>
-            <crate::input::InputBar
-                on_submit=handle_input.clone()
-                focus_actor=state.focus_actor
-                history=state.history
-                eval_input=eval_input
-                prefill_input=state.prefill_input
-            />
+            <crate::hud::DocumentTitle state=state.clone()/>
+            <crate::hud::PlaceHeader state=state.clone() config=config/>
+            <div class="terminal-body">
+                <div class="terminal"
+                     class:placement-left=move || editor_placement() == "left"
+                     class:placement-right=move || editor_placement() == "right"
+                >
+                    <QrOverlay state=state.clone()/>
+                    <crate::secret::SecretModal state=state.clone()/>
+                    <EditorModal show=show_editor config=config on_eval=eval_lines/>
+                    <OutputPane state=state.clone()/>
+                    <crate::input::InputBar
+                        on_submit=handle_input.clone()
+                        focus_actor=state.focus_actor
+                        history=state.history
+                        eval_input=eval_input
+                        prefill_input=state.prefill_input
+                    />
+                </div>
+                <crate::hud::PresencePanel state=state.clone() config=config/>
+            </div>
         </div>
     }
 }
