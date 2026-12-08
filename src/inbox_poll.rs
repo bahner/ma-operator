@@ -304,6 +304,12 @@ fn handle_did_entry_reply(
 
     let cfg = config.get_untracked();
     crate::eval::apply_ctx_focus(&cfg, state);
+    crate::scheme::dispatch_local_event(
+        crate::scheme::OPERATOR_ROOM_EVENT,
+        vec![crate::scheme::SchemeVal::Str(entry.parent.clone())],
+        state,
+        config,
+    );
     if let Some(session) = state.session.get_untracked() {
         let username = session.username.clone();
         let config_to_persist = cfg.clone();

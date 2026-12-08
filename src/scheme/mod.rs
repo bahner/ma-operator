@@ -26,6 +26,31 @@ pub(crate) fn has_event_handler() -> bool {
     matches!(get_env().get("on-event"), Some(SchemeVal::Lambda { .. }))
 }
 
+/// Local zscheme event emitted after operator commits a room entry.
+pub(crate) const OPERATOR_ROOM_EVENT: &str = ":operator-room";
+
+/// Deliver a local (non-network) event to the active `on-event` handler.
+///
+/// The active zscheme decides what to do with it. Operator only reports that
+/// its room focus changed; it does not fetch or interpret room state itself.
+pub(crate) fn dispatch_local_event(
+    event: &str,
+    args: Vec<SchemeVal>,
+    state: &AppState,
+    config: RwSignal<OperatorConfig>,
+) {
+    if !has_event_handler() {
+        return;
+    }
+    let event = event.to_string();
+    let state = state.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(error) = call_event(&event, args, &state, config).await {
+            state.push_error(format!("event {event}: {error}"));
+        }
+    });
+}
+
 /// Invoke the local event entry point with decoded, typed event data.
 ///
 /// Event values are placed in a child environment and referenced by a fixed

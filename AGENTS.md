@@ -308,6 +308,14 @@ injected by operator. They live in zscheme's `lib/operator.zscheme` and are
 intended to be included from an ordinary `.z.scheme` as `.z.operator`; operator
 does not inject or require them.
 
+`operator.zscheme` also mirrors the shared avatar/event layer's `last-room`
+snapshot into these signals after `look` and room events. After a successful
+`.enter`, operator emits the local zscheme event `:operator-room <room-did-url>`;
+the wrapper handles it by refreshing the room snapshot with an ordinary
+`:look`. This is a local presentation event, not a network actor verb. The
+presence list is derived from the room snapshot's authoritative `children`
+collection via `occupant-pool`; operator stores no second child list.
+
 This state is ephemeral: it is never written to `OperatorConfig` or persisted,
 and it is cleared on leaving, changing room, logout, and startup restore.
 Zscheme owns world interpretation and must pass the room's authoritative
