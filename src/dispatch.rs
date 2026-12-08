@@ -268,34 +268,68 @@ async fn handle_scheme_expansion(
     on_eval: Callback<String>,
     cancel_epoch: u64,
 ) {
-    match crate::scheme::eval_standalone(&line, state, config).await {
+    let _ = expand_and_dispatch(
+        &line,
+        state,
+        config,
+        show_editor,
+        on_eval,
+        None,
+        cancel_epoch,
+    )
+    .await;
+}
+
+/// Evaluate/expand one Scheme line and dispatch the resulting command.
+///
+/// Returns `Err(())` when evaluation or expansion failed (the error is already
+/// pushed). Otherwise `Ok(cmd_id)`, where `cmd_id` is `Some` when the expanded
+/// line produced a pending-reply command (so a sync batch can await it).
+async fn expand_and_dispatch(
+    line: &str,
+    state: &AppState,
+    config: RwSignal<OperatorConfig>,
+    show_editor: RwSignal<Option<EditorContext>>,
+    on_eval: Callback<String>,
+    batch_id: Option<u64>,
+    cancel_epoch: u64,
+) -> Result<Option<u64>, ()> {
+    match crate::scheme::eval_standalone(line, state, config).await {
         Ok(Some(value)) => {
             if should_display_scheme_value(&value) && !state.was_cancelled_since(cancel_epoch) {
                 state.push_output(value.display());
             }
-            return;
+            return Ok(None);
         }
         Ok(None) => {}
         Err(error) => {
             if !state.was_cancelled_since(cancel_epoch) {
                 state.push_error(scheme_error_message(&error));
             }
-            return;
+            return Err(());
         }
     }
-    match crate::scheme::expand(&line, state, config).await {
-        Ok(expanded) => {
-            let t = expanded.trim().to_string();
-            if !t.is_empty() && !state.was_cancelled_since(cancel_epoch) {
-                dispatch_eval_line(&t, state, config, show_editor, on_eval, None);
-            }
-        }
-        Err(e) => {
+    let expanded = match crate::scheme::expand(line, state, config).await {
+        Ok(expanded) => expanded,
+        Err(error) => {
             if !state.was_cancelled_since(cancel_epoch) {
-                state.push_error(scheme_error_message(&e));
+                state.push_error(scheme_error_message(&error));
             }
+            return Err(());
         }
+    };
+    let t = expanded.trim().to_string();
+    if t.is_empty() || state.was_cancelled_since(cancel_epoch) {
+        return Ok(None);
     }
+    Ok(dispatch_eval_line(
+        &t,
+        state,
+        config,
+        show_editor,
+        on_eval,
+        batch_id,
+    ))
 }
 
 /// Expand embedded `(...)`, unalias `@targets`, split into words, and call
@@ -429,10 +463,9 @@ fn open_batch(line: &str, state: &AppState) {
                 started_at_ms: 0.0, // reset when dispatch starts
                 collecting: true,
                 lines: std::collections::VecDeque::new(),
-                sync_cmd_id: None,
+                pending_steps: std::collections::BTreeSet::new(),
                 had_error: false,
                 header_cmd_id,
-                async_pending: 0,
                 step_count: 0,
             },
         );
@@ -477,14 +510,8 @@ fn close_batch(
                     .map(|ab| ab.lines.drain(..).collect())
                     .unwrap_or_default()
             });
-            let count = lines.len() as u32;
-            state.batches.update(|b| {
-                if let Some(ab) = b.get_mut(&batch_id) {
-                    ab.async_pending = count;
-                }
-            });
             for line in lines {
-                dispatch_eval_line(&line, state, config, show_editor, on_eval, Some(batch_id));
+                dispatch_batch_step(&line, batch_id, state, config, show_editor, on_eval);
             }
         }
         BatchMode::Sync => {
@@ -508,7 +535,7 @@ fn advance_sync_batches(
             .filter(|(_, ab)| {
                 ab.mode == BatchMode::Sync
                     && !ab.collecting
-                    && ab.sync_cmd_id.is_none()
+                    && ab.pending_steps.is_empty()
                     && !ab.lines.is_empty()
             })
             .map(|(id, _)| *id)
@@ -533,7 +560,7 @@ fn advance_sync_batches(
             .filter(|(_, ab)| {
                 ab.mode == BatchMode::Sync
                     && !ab.collecting
-                    && ab.sync_cmd_id.is_none()
+                    && ab.pending_steps.is_empty()
                     && ab.lines.is_empty()
                     && ab.step_count > 0 // has actually run at least one step
             })
@@ -545,10 +572,122 @@ fn advance_sync_batches(
     }
 }
 
+/// Dispatch one batch line as a step.
+///
+/// Returns `true` when the step is now pending (the batch must wait for it),
+/// `false` when the line completed synchronously.
+fn dispatch_batch_step(
+    line: &str,
+    batch_id: u64,
+    state: &AppState,
+    config: RwSignal<OperatorConfig>,
+    show_editor: RwSignal<Option<EditorContext>>,
+    on_eval: Callback<String>,
+) -> bool {
+    if crate::scheme::needs_expansion(line) {
+        // Scheme / `(...)` steps evaluate asynchronously. The step stays pending
+        // until it finishes (or until its resulting command resolves).
+        let step = begin_step(state, batch_id);
+        let line = line.to_string();
+        let state2 = state.clone();
+        let cancel_epoch = state.cancel_epoch();
+        wasm_bindgen_futures::spawn_local(async move {
+            let outcome = expand_and_dispatch(
+                &line,
+                &state2,
+                config,
+                show_editor,
+                on_eval,
+                Some(batch_id),
+                cancel_epoch,
+            )
+            .await;
+            if let Ok(Some(cmd_id)) = outcome {
+                // Keep the step pending until the command's reply resolves it.
+                state2.cmd_to_step.update(|m| {
+                    m.insert(cmd_id, step);
+                });
+            } else {
+                if matches!(outcome, Err(())) {
+                    mark_batch_error(&state2, batch_id);
+                }
+                complete_step(&state2, batch_id, step);
+            }
+        });
+        return true;
+    }
+
+    let new_cmd_id = dispatch_eval_line(line, state, config, show_editor, on_eval, Some(batch_id));
+    if let Some(cmd_id) = new_cmd_id {
+        let step = begin_step(state, batch_id);
+        state.cmd_to_step.update(|m| {
+            m.insert(cmd_id, step);
+        });
+        true
+    } else {
+        false
+    }
+}
+
+/// Register a new in-flight step and arm its timeout watchdog. Returns the id.
+fn begin_step(state: &AppState, batch_id: u64) -> u64 {
+    let step = state.new_step_id();
+    let timeout_ms = state.batches.with_untracked(|b| {
+        b.get(&batch_id)
+            .map_or(DEFAULT_TIMEOUT_MS, |ab| ab.timeout_ms)
+    });
+    state.batches.update(|b| {
+        if let Some(ab) = b.get_mut(&batch_id) {
+            ab.pending_steps.insert(step);
+        }
+    });
+    let s = state.clone();
+    gloo_timers::callback::Timeout::new(timeout_ms, move || {
+        let still_pending = s.batches.with_untracked(|b| {
+            b.get(&batch_id)
+                .is_some_and(|ab| ab.pending_steps.contains(&step))
+        });
+        if !still_pending {
+            return;
+        }
+        s.push_error(t("batch-step-timeout"));
+        // If a command is bound to this step, resolve it (which removes the
+        // step); otherwise the step is an in-flight Scheme evaluation — drop it.
+        let cmd_id = s
+            .cmd_to_step
+            .with_untracked(|m| m.iter().find_map(|(c, st)| (*st == step).then_some(*c)));
+        if let Some(cmd_id) = cmd_id {
+            s.resolve_command_by_id(cmd_id, CommandStatus::Error(t("batch-step-timeout")));
+        } else {
+            mark_batch_error(&s, batch_id);
+            complete_step(&s, batch_id, step);
+        }
+    })
+    .forget();
+    step
+}
+
+fn complete_step(state: &AppState, batch_id: u64, step: u64) {
+    state.batches.update(|b| {
+        if let Some(ab) = b.get_mut(&batch_id) {
+            ab.pending_steps.remove(&step);
+        }
+    });
+}
+
+fn mark_batch_error(state: &AppState, batch_id: u64) {
+    state.batches.update(|b| {
+        if let Some(ab) = b.get_mut(&batch_id) {
+            ab.had_error = true;
+        }
+    });
+}
+
 /// Dispatch the next pending line of a sync batch.
 ///
-/// Loops for consecutive dot commands (which complete synchronously without
-/// creating a pending `cmd_id`) so they don't stall for a full 50 ms tick.
+/// Loops over steps that complete synchronously (dot commands) so they don't
+/// stall for a full 50 ms tick. Stops as soon as a step is pending (an async
+/// Scheme step or a command awaiting its reply).
 fn advance_sync_batch_step(
     batch_id: u64,
     state: &AppState,
@@ -571,47 +710,24 @@ fn advance_sync_batch_step(
             .batches
             .update_untracked(|b| b.get_mut(&batch_id)?.lines.pop_front());
         let Some(line) = line else {
-            // All lines dispatched — finalise.
-            let had_error = state
-                .batches
-                .with_untracked(|b| b.get(&batch_id).is_some_and(|ab| ab.had_error));
-            finish_batch(batch_id, state, had_error);
+            // No more lines. Finish only if nothing is in flight; otherwise the
+            // resolving step advances/finishes the batch on a later tick.
+            let (pending, had_error) = state.batches.with_untracked(|b| {
+                b.get(&batch_id).map_or((false, false), |ab| {
+                    (!ab.pending_steps.is_empty(), ab.had_error)
+                })
+            });
+            if !pending {
+                finish_batch(batch_id, state, had_error);
+            }
             return;
         };
 
-        let new_cmd_id =
-            dispatch_eval_line(&line, state, config, show_editor, on_eval, Some(batch_id));
-
-        if let Some(cmd_id) = new_cmd_id {
-            // @-command — wait for its reply.
-            let timeout_ms = state.batches.with_untracked(|b| {
-                b.get(&batch_id)
-                    .map_or(DEFAULT_TIMEOUT_MS, |ab| ab.timeout_ms)
-            });
-            state.batches.update(|b| {
-                if let Some(ab) = b.get_mut(&batch_id) {
-                    ab.sync_cmd_id = Some(cmd_id);
-                }
-            });
-            // Per-step timeout watchdog.
-            let state2 = state.clone();
-            gloo_timers::callback::Timeout::new(timeout_ms, move || {
-                let still_waiting = state2.batches.with_untracked(|b| {
-                    b.get(&batch_id)
-                        .is_some_and(|ab| ab.sync_cmd_id == Some(cmd_id))
-                });
-                if still_waiting {
-                    state2.push_error(t("batch-step-timeout"));
-                    state2.resolve_command_by_id(
-                        cmd_id,
-                        CommandStatus::Error(t("batch-step-timeout")),
-                    );
-                }
-            })
-            .forget();
-            return; // Wait for reply.
+        let pending = dispatch_batch_step(&line, batch_id, state, config, show_editor, on_eval);
+        if pending {
+            return; // Wait for the pending step to complete.
         }
-        // else: dot command completed synchronously — loop to dispatch next line.
+        // else: completed synchronously — loop to dispatch the next line.
     }
 }
 
@@ -623,7 +739,7 @@ fn finish_completed_async_batches(state: &AppState) {
             .filter(|(_, ab)| {
                 ab.mode == BatchMode::Async
                     && !ab.collecting
-                    && ab.async_pending == 0
+                    && ab.pending_steps.is_empty()
                     && ab.step_count > 0
             })
             .map(|(id, ab)| (*id, ab.had_error))
@@ -900,10 +1016,11 @@ fn normalize_ipfs_reference_token(token: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        attach_command_to_batch, complete_scheme_input, is_batch_delimiter_line,
-        is_focus_shorthand_command, is_note_line, scheme_error_message,
+        attach_command_to_batch, complete_scheme_input, expand_and_dispatch,
+        is_batch_delimiter_line, is_focus_shorthand_command, is_note_line, scheme_error_message,
         should_display_scheme_value,
     };
+    use crate::config::OperatorConfig;
     use crate::core::CommandStatus;
     use crate::scheme::{split_words, SchemeVal};
     use crate::state::{AppState, OnError, DEFAULT_TIMEOUT_MS};
@@ -1069,6 +1186,7 @@ mod tests {
     #[test]
     fn pending_doc_eval_releases_sync_batch_on_completion() {
         let state = AppState::new();
+        let step = state.new_step_id();
         state.batches.update(|batches| {
             batches.insert(
                 42,
@@ -1079,10 +1197,9 @@ mod tests {
                     started_at_ms: 0.0,
                     collecting: false,
                     lines: std::collections::VecDeque::new(),
-                    sync_cmd_id: None,
+                    pending_steps: std::collections::BTreeSet::from([step]),
                     had_error: false,
                     header_cmd_id: 0,
-                    async_pending: 0,
                     step_count: 1,
                 },
             );
@@ -1090,11 +1207,8 @@ mod tests {
 
         let cmd_id = state.push_command(".z.scheme!eval");
         attach_command_to_batch(&state, cmd_id, Some(42));
-        state.batches.update(|batches| {
-            batches
-                .get_mut(&42)
-                .expect("batch should exist")
-                .sync_cmd_id = Some(cmd_id);
+        state.cmd_to_step.update(|m| {
+            m.insert(cmd_id, step);
         });
 
         state.resolve_command_by_id(cmd_id, CommandStatus::Done);
@@ -1104,7 +1218,36 @@ mod tests {
             .get_untracked()
             .remove(&42)
             .expect("batch should exist");
-        assert_eq!(batch.sync_cmd_id, None);
+        assert!(batch.pending_steps.is_empty());
         assert!(!batch.had_error);
+    }
+
+    #[test]
+    fn expand_and_dispatch_evaluates_a_scheme_step_instead_of_printing_it() {
+        use futures::executor::block_on;
+
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        crate::scheme::init_session_env();
+        let show_editor = RwSignal::new(None);
+        let on_eval = Callback::new(|_text: String| {});
+
+        let outcome = block_on(expand_and_dispatch(
+            "(define batch-probe 7)",
+            &state,
+            config,
+            show_editor,
+            on_eval,
+            Some(1),
+            state.cancel_epoch(),
+        ));
+
+        // A standalone Scheme step evaluates and yields no command.
+        assert!(matches!(outcome, Ok(None)));
+        assert!(matches!(
+            crate::scheme::get_env().get("batch-probe"),
+            Some(crate::scheme::SchemeVal::Int(7))
+        ));
     }
 }

@@ -337,6 +337,11 @@ pub async fn call_content(
 ///
 /// Callers supply only trusted local profile content. This function never
 /// resolves a DID, CID, or other remote source on its own.
+///
+/// Document `!eval` now routes everything through the input queue (one
+/// evaluation context), so this whole-program loader remains only as a helper
+/// for tests and callers that explicitly want a Scheme program.
+#[cfg(test)]
 pub(crate) async fn load_content(
     content: &str,
     state: &AppState,
@@ -532,5 +537,26 @@ mod tests {
         ))
         .expect("event handler is callable");
         assert!(matches!(value, SchemeVal::Str(ref text) if text == "(error \"must not run\")"));
+    }
+
+    #[test]
+    fn expand_splices_a_defined_value_with_begin() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+
+        block_on(load_content(
+            "(define KINDS_CID '/ipfs/bafyexample)",
+            &state,
+            config,
+        ))
+        .expect("define loads");
+
+        // A bare `(KINDS_CID)` would be a procedure application and fail; the
+        // `begin` wrapper evaluates the variable and returns its value.
+        let expanded = block_on(expand("@ma/kinds: (begin KINDS_CID)", &state, config))
+            .expect("expansion succeeds");
+        assert_eq!(expanded, "@ma/kinds: /ipfs/bafyexample");
     }
 }

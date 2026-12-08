@@ -160,9 +160,23 @@ operator has a built-in text editor (CodeMirror 6) for writing and storing notes
 Documents are stored in your local config tree and survive browser restarts:
 
 ```
-.my.documents.notes:edit          open the editor
-.my.documents.notes:eval          run the document as terminal commands
-.my.documents.notes:fetch <cid>   import a document from IPFS by CID
+.my.documents.notes!edit          open the editor
+.my.documents.notes!eval          run the document as terminal commands
+.my.documents.notes!fetch <cid>   import a document from IPFS by CID
+```
+
+`!eval` has one evaluation context: the document is run exactly as if you had
+typed (or pasted) it on the command line — every line goes through the ordinary
+input path, including multi-line Scheme forms (buffered until balanced) and
+`.batch!sync` / `.batch!async` / `.batch` if you use them. Batch steps also run
+`(...)` expansion, so defines and interpolation work inside a batch just like on
+an ordinary line. Inside a command line a bare identifier is literal text; to
+use a Scheme variable's value, splice it — e.g. `(begin VAR)` or a zero-arg
+lambda:
+
+```
+(define KINDS_CID '/ipfs/bafy…)
+@ma/kinds: (begin KINDS_CID)
 ```
 
 ---
@@ -267,15 +281,16 @@ reference in the DID document.
    remote copy.
 - If `.my.z` is absent, an explicit `?z=<manifest-cid>` is the only onboarding
    fallback; there is no DID-document `ma.z` fallback. The manifest is fetched
-   whether or not the trusted runtime answers; only `.z.scheme!eval` waits for a
-   ready runtime.
+   whether or not the trusted runtime answers; only the `.z.scheme` source is
+   queued (as ordinary input lines) and waits for a ready runtime.
 - Operator fetches the selected manifest and atomically replaces `.z.*` only after
    every entry is valid. The manifest must contain a non-empty `scheme` source.
 - An empty `.z` clears `.my.z` and prints a warning. A profile cannot work
    without a zscheme source; see https://github.com/bahner/zscheme.
-- Before room entry, Operator queues `.z.scheme!eval` once when that source exists.
+- Before room entry, Operator queues `.z.scheme`'s lines once when that source
+   exists.
 - There is no automatic `.z.avatar` execution and no special parser mode for
-   `.z.scheme`; it uses the ordinary local-script `!eval` flow.
+   `.z.scheme`; it is treated as ordinary input lines, the same path as `!eval`.
 
 The z content remains publicly retrievable by anyone who learns the manifest CID.
 Omitting `ma.z` from the DID document means a party who can only resolve the DID

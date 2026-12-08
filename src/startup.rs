@@ -497,21 +497,19 @@ pub(crate) async fn startup_connect(
 }
 
 pub(crate) fn queue_startup_zscheme(state: &AppState, config: RwSignal<OperatorConfig>) {
-    let has_zscheme_source = config
+    // `.z.scheme` is ordinary input: queue its lines exactly as if they had
+    // been typed, before the startup context (`.enter`) that follows. This
+    // keeps a single evaluation context for all `!eval`/startup sources.
+    let source = config
         .get_untracked()
         .get(".z.scheme")
-        .is_some_and(|source| !source.trim().is_empty());
-    if has_zscheme_source {
-        state.input_queue.update(|queue| {
-            queue.push_back(".batch!sync".to_string());
-            queue.push_back(".z.scheme!eval".to_string());
-        });
+        .map(str::to_string)
+        .unwrap_or_default();
+    if source.trim().is_empty() {
+        return;
     }
-    if has_zscheme_source {
-        state
-            .input_queue
-            .update(|queue| queue.push_back(".batch".to_string()));
-    }
+    let lines: Vec<String> = source.lines().map(str::to_string).collect();
+    state.input_queue.update(|queue| queue.extend(lines));
 }
 
 #[cfg(test)]
@@ -705,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_zscheme_eval_precedes_startup_context() {
+    fn startup_zscheme_lines_precede_startup_context() {
         let _owner = leptos::prelude::Owner::new();
         let state = AppState::new();
         let config = leptos::prelude::RwSignal::new(OperatorConfig::new());
@@ -723,17 +721,12 @@ mod tests {
                 .get_untracked()
                 .into_iter()
                 .collect::<Vec<_>>(),
-            [
-                ".batch!sync",
-                ".z.scheme!eval",
-                ".batch",
-                ".enter @did:ma:k51runtime"
-            ]
+            ["(define x 1)", ".enter @did:ma:k51runtime"]
         );
     }
 
     #[test]
-    fn empty_zscheme_source_does_not_enter_the_startup_batch() {
+    fn empty_zscheme_source_adds_no_startup_lines() {
         let _owner = leptos::prelude::Owner::new();
         let state = AppState::new();
         let config = leptos::prelude::RwSignal::new(OperatorConfig::new());

@@ -4,7 +4,6 @@ use crate::core::CommandStatus;
 use crate::editor::EditorContext;
 use crate::http::fetch_path_text;
 use crate::i18n::{t, tf};
-use crate::parser::command::{parse, Command, DotOp};
 use crate::state::{AppState, AwaitingReply};
 use crate::transport;
 use leptos::prelude::*;
@@ -254,7 +253,7 @@ fn doc_eval(
     let state2 = state.clone();
     let path2 = path.to_string();
     leptos::task::spawn_local(async move {
-        let result = async {
+        let result: Result<(), String> = async {
             if let Some(source) = source {
                 fetch_to_path(&source, &path2, &state2, config).await?;
             }
@@ -263,7 +262,8 @@ fn doc_eval(
                 .get(&path2)
                 .unwrap_or_default()
                 .to_string();
-            eval_content(&content, &state2, config, on_eval).await
+            eval_content(&content, on_eval);
+            Ok(())
         }
         .await;
         match result {
@@ -296,91 +296,12 @@ async fn fetch_to_path(
     crate::config::persist_config(&username, &cfg).await
 }
 
-async fn eval_content(
-    content: &str,
-    state: &AppState,
-    config: RwSignal<OperatorConfig>,
-    on_eval: Callback<String>,
-) -> Result<(), String> {
-    if needs_sequential_eval(content) {
-        eval_document_content(content, state, config, on_eval).await
-    } else {
-        on_eval.run(content.to_string());
-        Ok(())
-    }
-}
-
-fn needs_sequential_eval(content: &str) -> bool {
-    first_document_source_line(content).is_some_and(|line| line.starts_with('('))
-        || content.lines().map(str::trim).any(is_sync_batch_delimiter)
-        || content.lines().any(|line| {
-            line.split_whitespace()
-                .next()
-                .is_some_and(|head| head.contains("!eval"))
-        })
-}
-
-fn first_document_source_line(content: &str) -> Option<&str> {
-    content
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with(';'))
-}
-
-async fn eval_document_content(
-    content: &str,
-    state: &AppState,
-    config: RwSignal<OperatorConfig>,
-    on_eval: Callback<String>,
-) -> Result<(), String> {
-    let text = content;
-
-    if first_document_source_line(text).is_some_and(|line| line.starts_with('(')) {
-        return crate::scheme::load_content(text, state, config).await;
-    }
-
-    for line in text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with(';') && !is_sync_batch_delimiter(line))
-    {
-        let cfg = config.get_untracked();
-        let command = parse(line, &cfg).map_err(|error| format!("'{line}': {error}"))?;
-        let nested_path = match command {
-            Command::DotCommand {
-                path,
-                op: DotOp::Meta(verb),
-                args,
-            }
-            | Command::LocalCrud {
-                path,
-                op: DotOp::Meta(verb),
-                args,
-            } if verb == "eval" && args.is_empty() => Some(path),
-            _ => None,
-        };
-        if let Some(path) = nested_path {
-            let nested_content = config
-                .get_untracked()
-                .get(&path)
-                .ok_or_else(|| tf("doc-content-empty", &[("path", &path)]))?
-                .to_string();
-            Box::pin(eval_document_content(
-                &nested_content,
-                state,
-                config,
-                on_eval,
-            ))
-            .await?;
-        } else {
-            on_eval.run(line.to_string());
-        }
-    }
-    Ok(())
-}
-
-fn is_sync_batch_delimiter(line: &str) -> bool {
-    matches!(line, ".batch!sync" | ".batch")
+/// Execute document content exactly as if it had been typed on the command
+/// line: hand it to the input callback, which queues each line through the
+/// ordinary dispatcher. There is one evaluation context for every `!eval`,
+/// regardless of whether the source lives under `.z.*` or `.my.*`.
+fn eval_content(content: &str, on_eval: Callback<String>) {
+    on_eval.run(content.to_string());
 }
 
 /// Validate publish args, resolve publisher DID, and read content.
@@ -561,21 +482,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn commented_scheme_source_uses_its_first_form_for_detection() {
-        let source = ";; local zscheme library\n; loaded at startup\n\n(define value 1)\n";
+    fn eval_forwards_content_to_the_input_callback() {
+        use std::sync::{Arc, Mutex};
 
-        assert_eq!(first_document_source_line(source), Some("(define value 1)"));
-        assert!(needs_sequential_eval(source));
-    }
+        // `!eval` has a single evaluation context: the content is handed to the
+        // input callback verbatim, exactly like a paste, for every path type
+        // (`.z.*`, `.my.*`, …). The callback queues the lines through the
+        // ordinary dispatcher; there is no path- or content-specific mode.
+        let captured = Arc::new(Mutex::new(None));
+        let sink = Arc::clone(&captured);
+        let on_eval = Callback::new(move |text: String| {
+            *sink.lock().unwrap() = Some(text);
+        });
 
-    #[test]
-    fn local_sync_batch_delimiters_are_sequential_eval_control_lines() {
-        let source = ".batch!sync\n.z.stdlib!eval\n.batch\n";
+        let doc = ".batch!sync\n\
+                   (define (kinds-cid) '/ipfs/bafyexample)\n\
+                   @ma/kinds: (kinds-cid)\n\
+                   .batch\n";
+        eval_content(doc, on_eval);
 
-        assert!(needs_sequential_eval(source));
-        assert!(is_sync_batch_delimiter(".batch!sync"));
-        assert!(is_sync_batch_delimiter(".batch"));
-        assert!(!is_sync_batch_delimiter(".batch!async"));
+        assert_eq!(captured.lock().unwrap().as_deref(), Some(doc));
     }
 
     #[test]

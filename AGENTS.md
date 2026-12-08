@@ -46,9 +46,9 @@ accepted only when the profile has no `.my.z` manifest selection. Operator first
 restores the encrypted profile and reads `.my.z`, then uses `?z=` only when
 `.my.z` is absent; there is no DID-document `ma.z` fallback. It fetches the
 DAG-CBOR manifest produced by `.z!publish` (or automatically by `.ma`), requires
-a `scheme` entry, atomically replaces `.z.*`, and uses the ordinary
-`.z.scheme!eval` startup path. Seed failure does not block login, `ma`, or
-`enter`.
+a `scheme` entry, atomically replaces `.z.*`, and then uses the ordinary
+startup path (`.z.scheme`'s lines are queued as input). Seed failure does not
+block login, `ma`, or `enter`.
 
 
 `operator` is a browser-based actor workstation compiled to WASM.
@@ -189,7 +189,6 @@ Makefile
 - [ ] Alias colour rendering in input field
 - [ ] `.my.doc.<name>!publish` — `application/vnd.ma.ipfs.request` protocol
 - [ ] `.my.home` — default actor context
-- [ ] Scheme expressions inside sync batches (currently fire-and-forget)
 
 ---
 
@@ -223,6 +222,12 @@ a literal, un-evaluated parenthesized/list-looking value through as one
 argument (a quoted list evaluates and then flattens back to space-separated
 words on splice). To pass text that merely *looks* like a list, double-quote
 it: `forge look "(a b c)"`.
+
+A defined variable referenced as a bare word is likewise literal: in
+`say KINDS_CID` the avatar says the word `KINDS_CID`. To pass a variable's
+value, wrap it in an expression that returns it, e.g.
+`say (begin KINDS_CID)`. `expand()` runs before `split_words`, so the value is
+spliced as one word.
 
 Commands with a leading colon are direct methods on the focused room/target,
 such as `:prop name Garden`, `:prop description ...`, and `:look`. The leading
@@ -286,6 +291,24 @@ Evaluation:
 2. `(string-append "north" " gate")` → `"north gate"`
 3. Expanded line: `@did:ma:def#room:look north gate`
 5. Dispatched as a normal actor message
+
+### Splicing a variable into a command line
+
+Outside `(...)` a bare identifier is literal text, not a variable lookup:
+`@ma/kinds: KINDS_CID` sends the string `KINDS_CID`. Only complete `(...)`
+spans are evaluated and spliced. To insert a defined variable's value, wrap it
+in an expression that returns it — `(begin VAR)` or a zero-argument lambda:
+
+```text
+(define KINDS_CID '/ipfs/bafy…)
+@ma/kinds: (begin KINDS_CID)      ; → @ma/kinds: /ipfs/bafy…
+
+(define (kinds-cid) '/ipfs/bafy…)
+@Nike/kinds: (kinds-cid)          ; → @Nike/kinds: /ipfs/bafy…
+```
+
+Note that `(KINDS_CID)` on its own would be a procedure application (calling
+the string), not a variable reference, and fails with `not a procedure`.
 
 ### Scheme features
 
@@ -354,7 +377,7 @@ The caught variable is bound to the error message **string**.
 
 If no clause matches the error is re-raised.  `(#t …)` is the catch-all.
 
-#### `doc !eval` — fetch and sequential execution
+#### `doc !eval` — run as input lines
 
 Argument-free `.my.doc.<name>!eval` executes the source already stored at the
 target path.  With one content-path argument, for example
@@ -363,10 +386,25 @@ target leaf exactly as `!fetch` does, then executes that newly stored source.
 A fetch or persistence failure leaves evaluation unstarted; an evaluation
 failure does not roll back the successfully stored source.
 
-Document lines are executed **one at a time**.  Each Scheme expression is
-fully expanded (including any CID fetches) before the next line starts.  This
-guarantees that defines loaded via `(<bafy…>)` or `(include …)` are available
-to subsequent lines.
+`!eval` has a **single evaluation context**: the stored source is handed to
+the input path exactly as if it had been typed (or pasted) on the command
+line, regardless of whether the source lives under `.z.*` or `.my.*`. There is
+no whole-document Scheme mode and no path-specific mode.
+
+Consequences:
+
+- Each document line is an ordinary input line, so `.batch!sync` / `.batch`
+  inside a document are honoured as normal input instructions (parallel vs.
+  wait-for-reply).
+- Multi-line Scheme forms still work: the input path buffers an incomplete
+  expression (`complete_scheme_input`) until its parentheses balance.
+- `(define …)` bindings persist in the session environment; to use one in a
+  following command line, splice it with an expression such as `(begin VAR)` —
+  a bare identifier is literal text (see "Splicing a variable into a command
+  line" above).
+- Startup queues `.z.scheme`'s lines directly before the `.enter` context, so
+  the same input semantics apply at startup (no special `.z.scheme!eval`
+  step).
 
 All stored eval sources are required to end with a trailing newline (`\n`).
 Treat missing trailing newline as invalid source data, because it can cause the
@@ -385,11 +423,27 @@ created on login (`init_session_env()`) and cleared on logout
 - `src/inbox_poll.rs` — `dispatch_reply` routes replies to scheme senders
 - `src/state.rs` — `AppState.scheme_senders` (oneshot channels keyed by msg_id)
 
-### Limitation
+### Batch steps and Scheme
 
-Scheme expressions inside **sync batches** are evaluated asynchronously and
-do not block the batch step counter.  They re-queue the expanded line into
-`input_queue`, which may arrive after the batch has already advanced.
+`!eval`, paste, and startup all feed lines through the same dispatcher, so
+`.batch!sync` / `.batch!async` / `.batch` are ordinary input
+instructions. Inside a batch, a line that needs `(...)` expansion is evaluated
+asynchronously. Each dispatched line is a **step** with its own completion:
+
+- `ActiveBatch::pending_steps` (`BTreeSet<u64>`) holds the steps still in
+  flight; `cmd_to_step` maps a command's `cmd_id` to its step.
+- A step is removed exactly once when it completes: a command step on
+  reply/timeout (via `resolve_command_by_id`), a synchronous step immediately,
+  a Scheme step when its expansion finishes (or when its resulting command
+  resolves). Removal is idempotent, so a stray extra completion is a no-op and a
+  missed one is healed by the per-step timeout watchdog.
+- **Sync**: dispatch the next step only while `pending_steps` is empty.
+- **Async**: dispatch all steps at `close`; the batch finishes when
+  `pending_steps` is empty.
+
+So `(define …)` and `@alias/path: (expr)` work inside batches exactly as they do
+when typed. `dispatch_batch_step` / `begin_step` in `src/dispatch.rs` are the
+shared helpers, and `expand_and_dispatch` does the per-line evaluation.
 
 ---
 

@@ -4,7 +4,7 @@ use ma_core::{Inbox, Message};
 use ma_zscheme::SchemeVal;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -192,14 +192,15 @@ pub struct ActiveBatch {
     pub collecting: bool,
     /// Lines pending dispatch.
     pub lines: VecDeque<String>,
-    /// Sync only: `cmd_id` currently being waited on; `None` = ready to advance.
-    pub sync_cmd_id: Option<u64>,
+    /// Steps still in flight. A step is removed when it completes: a command
+    /// step on reply/timeout, a synchronous step immediately, a Scheme step
+    /// when its expansion finishes (or when its resulting command resolves).
+    /// The batch advances / finishes exactly when this set is empty.
+    pub pending_steps: BTreeSet<u64>,
     /// Whether any step has errored.
     pub had_error: bool,
     /// Terminal entry id for the `.batch!sync/async` header line.
     pub header_cmd_id: u64,
-    /// Async only: number of still-unresolved steps.
-    pub async_pending: u32,
     /// Total dispatched step count (for summary output).
     pub step_count: u32,
 }
@@ -300,6 +301,10 @@ pub struct AppState {
     pub batch_id_counter: RwSignal<u64>,
     /// Maps `cmd_id` → `batch_id` for commands dispatched as batch steps.
     pub cmd_to_batch: RwSignal<HashMap<u64, u64>>,
+    /// Maps `cmd_id` → `step_id` for commands dispatched as batch steps.
+    pub cmd_to_step: RwSignal<HashMap<u64, u64>>,
+    /// Counter for generating unique batch step ids.
+    pub step_id_counter: RwSignal<u64>,
     /// Queue of all outgoing iroh sends, drained each dispatch tick.
     pub outbox_queue: RwSignal<VecDeque<OutboxTask>>,
     /// FIFO queue of `.ma` operations, drained serially by the `.ma` worker.
@@ -333,6 +338,8 @@ impl AppState {
             batches: RwSignal::new(HashMap::new()),
             batch_id_counter: RwSignal::new(0),
             cmd_to_batch: RwSignal::new(HashMap::new()),
+            cmd_to_step: RwSignal::new(HashMap::new()),
+            step_id_counter: RwSignal::new(0),
             outbox_queue: RwSignal::new(VecDeque::new()),
             ma_queue: RwSignal::new(VecDeque::new()),
             cancel_epoch: RwSignal::new(0),
@@ -366,6 +373,7 @@ impl AppState {
         self.ctx_recovery_runtime.set(None);
         self.batches.update(std::collections::HashMap::clear);
         self.cmd_to_batch.update(std::collections::HashMap::clear);
+        self.cmd_to_step.update(std::collections::HashMap::clear);
         AwaitingReply::clear();
         SCHEME_SENDERS.with(|m| m.borrow_mut().clear());
 
@@ -391,6 +399,13 @@ impl AppState {
     pub fn new_batch_id(&self) -> u64 {
         let id = self.batch_id_counter.get_untracked();
         self.batch_id_counter.set(id + 1);
+        id
+    }
+
+    /// Allocate a fresh unique batch step id.
+    pub fn new_step_id(&self) -> u64 {
+        let id = self.step_id_counter.get_untracked();
+        self.step_id_counter.set(id + 1);
         id
     }
 
@@ -465,7 +480,7 @@ impl AppState {
     }
 
     /// Append a command already resolved as `Done` and return its id.
-    /// Use this when you need to track the entry (e.g. for `batch_sync_cmd_id`)
+    /// Use this when you need to track the entry (e.g. for a batch step header)
     /// but don't want the `Sent` pulsing state.
     pub fn push_command_done_id(&self, raw: impl Into<String>) -> u64 {
         let id = self.next_id();
@@ -541,17 +556,15 @@ impl AppState {
             CommandStatus::Done | CommandStatus::Replied(_) | CommandStatus::Error(_)
         ) {
             let batch_id = self.cmd_to_batch.update_untracked(|m| m.remove(&cmd_id));
+            let step_id = self.cmd_to_step.update_untracked(|m| m.remove(&cmd_id));
             if let Some(bid) = batch_id {
                 self.batches.update(|b| {
                     if let Some(ab) = b.get_mut(&bid) {
                         if matches!(status, CommandStatus::Error(_)) {
                             ab.had_error = true;
                         }
-                        if ab.mode == BatchMode::Sync {
-                            ab.sync_cmd_id = None; // signal dispatch loop to advance
-                        }
-                        if ab.mode == BatchMode::Async && ab.async_pending > 0 {
-                            ab.async_pending -= 1;
+                        if let Some(step_id) = step_id {
+                            ab.pending_steps.remove(&step_id);
                         }
                     }
                 });
