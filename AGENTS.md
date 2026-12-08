@@ -1035,8 +1035,13 @@ Place HUD keys:
                                    also accepts "nick (name)" and "name (nick)"; unknown -> nick
 ```
 
-With `name_format`, empty fields are shown without parentheses, equal fields
-are not repeated, and two empty fields fall back to the actor DID/DID-URL.
+Presence flags an actor only when `.my.aliases.*` contains an exact alias for
+the child's full DID-URL, including any fragment. A bare-DID alias is not
+applied to a fragment address. When an exact alias exists, the alias takes
+precedence over the room-provided name and nick and is displayed as `@alias`;
+`name_format` applies only to entries without an alias. With `name_format`, empty fields are shown
+without parentheses, equal fields are not repeated, and two empty fields fall
+back to the actor DID/DID-URL.
 The header renders only the place description; the place name is used for the
 browser tab title.  Presence wins its placement slot: when the visible
 presence panel has the same placement as `.my.config.editor.placement`, the

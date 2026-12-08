@@ -132,23 +132,25 @@ pub fn Terminal() -> impl IntoView {
              class:presence-bottom=move || presence_class(PresencePlacement::Bottom)
         >
             <crate::hud::DocumentTitle state=state.clone()/>
-            <crate::hud::PlaceHeader state=state.clone() config=config/>
             <div class="terminal-body">
-                <div class="terminal"
-                     class:placement-left=move || editor_placement() == "left"
-                     class:placement-right=move || editor_placement() == "right"
-                >
-                    <QrOverlay state=state.clone()/>
-                    <crate::secret::SecretModal state=state.clone()/>
-                    <EditorModal show=show_editor config=config on_eval=eval_lines/>
-                    <OutputPane state=state.clone()/>
-                    <crate::input::InputBar
-                        on_submit=handle_input.clone()
-                        focus_actor=state.focus_actor
-                        history=state.history
-                        eval_input=eval_input
-                        prefill_input=state.prefill_input
-                    />
+                <div class="terminal-main">
+                    <crate::hud::PlaceHeader state=state.clone() config=config/>
+                    <div class="terminal"
+                         class:placement-left=move || editor_placement() == "left"
+                         class:placement-right=move || editor_placement() == "right"
+                    >
+                        <QrOverlay state=state.clone()/>
+                        <crate::secret::SecretModal state=state.clone()/>
+                        <EditorModal show=show_editor config=config on_eval=eval_lines/>
+                        <OutputPane state=state.clone()/>
+                        <crate::input::InputBar
+                            on_submit=handle_input.clone()
+                            focus_actor=state.focus_actor
+                            history=state.history
+                            eval_input=eval_input
+                            prefill_input=state.prefill_input
+                        />
+                    </div>
                 </div>
                 <crate::hud::PresencePanel state=state.clone() config=config/>
             </div>

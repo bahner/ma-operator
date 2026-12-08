@@ -237,10 +237,19 @@ fn build_rows(config: &OperatorConfig, entries: Vec<PresenceEntry>) -> Vec<Prese
     let format = NameFormat::from_config(config);
     let mut rows: Vec<PresenceRow> = entries
         .into_iter()
-        .map(|entry| PresenceRow {
-            display: format.format(&entry),
-            alias: config.alias_display(&entry.actor),
-            entry,
+        .map(|entry| {
+            let alias = config
+                .reverse_alias(&entry.actor)
+                .map(|alias| format!("@{alias}"));
+            let display = match &alias {
+                Some(alias) => alias.strip_prefix('@').unwrap_or(alias).to_string(),
+                None => format.format(&entry),
+            };
+            PresenceRow {
+                entry,
+                display,
+                alias,
+            }
         })
         .collect();
     rows.sort_by(|left, right| {
@@ -298,16 +307,16 @@ pub fn PresencePanel(state: AppState, config: RwSignal<OperatorConfig>) -> impl 
                                         .and_then(|current| current.alias)
                                 }
                             };
+                            let known = move || {
+                                alias().map(|tooltip| {
+                                    view! {
+                                        <span class="presence-known" title=tooltip>"@"</span>
+                                    }
+                                })
+                            };
                             view! {
                                 <li class="presence-entry" title=actor>
-                                    <span class="presence-name">{display}</span>
-                                    {move || {
-                                        alias().map(|tooltip| {
-                                            view! {
-                                                <span class="presence-known" title=tooltip>"@"</span>
-                                            }
-                                        })
-                                    }}
+                                    <span class="presence-name">{known}{display}</span>
                                 </li>
                             }
                         }
@@ -427,6 +436,51 @@ mod tests {
                 "did:ma:a#room"
             );
         }
+    }
+
+    #[test]
+    fn alias_takes_precedence_over_name_and_nick() {
+        let mut config = config_with(PRESENCE_NAME_FORMAT_KEY, "nick");
+        config.set(".my.aliases.Andika", "did:ma:duckie");
+
+        let rows = build_rows(
+            &config,
+            vec![entry("did:ma:duckie", "Donald Duck", "Duckie")],
+        );
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].display, "Andika");
+        assert_eq!(rows[0].alias.as_deref(), Some("@Andika"));
+    }
+
+    #[test]
+    fn base_did_alias_does_not_flag_a_fragment_actor() {
+        let mut config = config_with(PRESENCE_NAME_FORMAT_KEY, "nick");
+        config.set(".my.aliases.Andika", "did:ma:duckie");
+
+        let rows = build_rows(
+            &config,
+            vec![entry("did:ma:duckie#workshop", "Donald Duck", "Duckie")],
+        );
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].display, "Duckie");
+        assert_eq!(rows[0].alias, None);
+    }
+
+    #[test]
+    fn exact_did_url_alias_flags_a_fragment_actor() {
+        let mut config = config_with(PRESENCE_NAME_FORMAT_KEY, "nick");
+        config.set(".my.aliases.Andika", "did:ma:duckie#workshop");
+
+        let rows = build_rows(
+            &config,
+            vec![entry("did:ma:duckie#workshop", "Donald Duck", "Duckie")],
+        );
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].display, "Andika");
+        assert_eq!(rows[0].alias.as_deref(), Some("@Andika"));
     }
 
     #[test]
