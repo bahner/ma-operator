@@ -126,6 +126,17 @@ impl SchemeCtx for EvalCtx {
         Box::pin(async move { crate::http::fetch_path_bytes(&path).await })
     }
 
+    fn sign<'a>(&'a self, value: &'a SchemeVal) -> LocalBoxFuture<'a, Result<Vec<u8>, String>> {
+        Box::pin(async move { crate::cose::sign(value) })
+    }
+
+    fn verify<'a>(
+        &'a self,
+        signed: &'a [u8],
+    ) -> LocalBoxFuture<'a, Result<ma_zscheme::VerifiedCose, String>> {
+        Box::pin(async move { crate::cose::verify(signed).await })
+    }
+
     fn resolve_ipns<'a>(&'a self, path: &'a str) -> LocalBoxFuture<'a, Result<String, String>> {
         let resolver = crate::state::SESSION_IPNS_RESOLVER.with(|slot| slot.borrow().clone());
         let path = path.to_string();

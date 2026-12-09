@@ -19,6 +19,7 @@ mod acl;
 mod app;
 mod config;
 mod core;
+mod cose;
 mod dispatch;
 mod doc_link;
 mod editor;

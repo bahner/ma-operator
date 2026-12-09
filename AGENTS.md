@@ -90,6 +90,7 @@ src/
   gateway.rs            — IPFS gateway mode (public vs trusted gateway); see below
   http.rs               — raw HTTP helpers (runtime status/ping, trusted gateway)
   ipfs.rs               — IPFS/DID/IPNS retrieval; lazy verified-fetch or gateway
+  cose.rs               — COSE_Sign1 sign/verify with the session identity key
   config/
     mod.rs              — OperatorConfig: flat HashMap<String,String>, IndexedDB CRUD
   identity/
@@ -169,6 +170,9 @@ Makefile
 - [x] Reactive UI language — landing page rerenders on profile switch / `.my.i18n` change
 - [x] `ma.type = "agent"` and `ma.lang` in published DID documents
 - [x] Embedded Scheme evaluator — `(…)` expressions in any command line
+- [x] COSE `sign` / `verify` Scheme primitives — the identity signs portable
+  `COSE_Sign1` statements; `verify` returns `{issuer, data}` and resolves a
+  remote signer through IPFS
 - [x] actor transfer events — typed parent/child ctx messages are delivered to
   zscheme, which performs the protocol-specific acknowledgement
 - [x] `.enter @runtime` default-room discovery — a bare-runtime `.enter`
@@ -282,6 +286,20 @@ The head character determines dispatch:
 - starts with `#.` → ma dot-command (synchronous)
 - starts with `@` or evaluates to a `did:` string → ma actor message (async call)
 - anything else → standard Scheme form or lambda call
+
+### COSE signing and verification
+
+`(sign value)` and `(verify signed-bytes)` are host-backed Scheme primitives.
+`sign` signs with the logged-in identity's `#sign` key and sets the payload
+`issuer` to that bare DID. A `SchemeVal::Bytes` argument is signed as-is; any
+other value is CBOR-encoded first. `verify` accepts tagged or untagged
+`COSE_Sign1` bytes, resolves the signer's DID document when it is not this
+identity, and returns the map `{issuer, data}` where `data` is
+`SchemeVal::Bytes`.
+
+Verification is explicit: incoming content is never verified automatically.
+Signing the bytes of an already-signed object nests it and produces an
+attestation chain, because a signed object is ordinary data.
 
 Local paths in Scheme source use `#.my.path` syntax. Operator's terminal dot
 grammar remains unchanged: users type `.my.path` normally outside Scheme

@@ -314,7 +314,7 @@ pub async fn send_actor_message_vals_with_msg_id(
     Ok(msg_id)
 }
 
-fn scheme_val_to_cbor(v: &SchemeVal) -> ciborium::Value {
+pub(crate) fn scheme_val_to_cbor(v: &SchemeVal) -> ciborium::Value {
     use ciborium::Value as V;
     match v {
         SchemeVal::Str(s) => V::Text(s.clone()),
