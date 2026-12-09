@@ -7,7 +7,9 @@
 //! wasm, so the browser supplies its own here.
 //!
 //! The heavy shim bundle (~1.3 MB) is loaded on demand only when the public
-//! path is actually used; a trusted-gateway session never fetches it.
+//! path is actually used. Trusted-gateway sessions skip it for ordinary reads;
+//! the login path may load it to compare the gateway's IPNS view with the
+//! network (see `resolve_profile_document` in `landing.rs`).
 
 use ma_core::DidDocumentResolver;
 use wasm_bindgen::prelude::*;
@@ -24,12 +26,14 @@ extern "C" {
     #[wasm_bindgen(js_namespace = ["window", "maIpfs"], js_name = "resolveIpns")]
     fn js_resolve_ipns(resource: &str, nocache: bool) -> js_sys::Promise;
 
-    #[wasm_bindgen(js_namespace = ["window", "maIpfs"], js_name = "clearCaches")]
-    fn js_clear_caches() -> js_sys::Promise;
-
     /// Lazily loads `www/ipfs.js` if it is not already present (see index.html).
     #[wasm_bindgen(js_namespace = ["window"], js_name = "maIpfsLoad", catch)]
     fn js_ma_ipfs_load() -> Result<js_sys::Promise, JsValue>;
+
+    /// Deletes every Cache Storage entry without loading the verified-fetch
+    /// shim. Defined inline in `index.html`.
+    #[wasm_bindgen(js_namespace = ["window"], js_name = "maIpfsClearCaches", catch)]
+    fn js_ma_ipfs_clear_caches() -> Result<js_sys::Promise, JsValue>;
 }
 
 /// Normalize a user-facing content path into a verified-fetch resource string.
@@ -90,7 +94,8 @@ async fn ensure_public_shim() -> Result<(), String> {
 
 /// Start loading the public shim in the background when public mode is active,
 /// so the first public fetch does not wait for the ~1.3 MB bundle. No-op in
-/// trusted-gateway mode — the bundle is never fetched.
+/// trusted-gateway mode; the login path loads it only if its freshness probe
+/// actually runs.
 pub fn preload_public_shim() {
     if crate::gateway::mode() == crate::gateway::Mode::Public {
         if let Err(error) = js_ma_ipfs_load() {
@@ -123,12 +128,16 @@ pub async fn fetch_bytes_with(resource: &str, nocache: bool) -> Result<Vec<u8>, 
             }
         }
     }
-    ensure_public_shim()
+    public_fetch_bytes(resource, nocache)
         .await
-        .map_err(|detail| public_failure(gateway_failure.as_deref(), &detail))?;
-    let value = js_value(js_fetch_bytes(resource, nocache))
-        .await
-        .map_err(|detail| public_failure(gateway_failure.as_deref(), &detail))?;
+        .map_err(|detail| public_failure(gateway_failure.as_deref(), &detail))
+}
+
+/// Fetch raw bytes through the public verified-fetch path, ignoring any
+/// configured trusted gateway.
+async fn public_fetch_bytes(resource: &str, nocache: bool) -> Result<Vec<u8>, String> {
+    ensure_public_shim().await?;
+    let value = js_value(js_fetch_bytes(resource, nocache)).await?;
     Ok(js_sys::Uint8Array::new(&value).to_vec())
 }
 
@@ -169,38 +178,66 @@ pub async fn fetch_text_with(resource: &str, nocache: bool) -> Result<String, St
 
 /// Drop verified-fetch's persisted delegated-routing caches so the next
 /// resolution fetches fresh routing/IPNS records. Best-effort: resolves to
-/// `Ok(())` when the Cache Storage API is unavailable. A no-op in
-/// trusted-gateway mode, where there are no such caches (and the shim is not
-/// loaded).
+/// `Ok(())` when the Cache Storage API is unavailable.
+///
+/// This must also run in trusted-gateway mode: the public path is the
+/// fallback whenever the gateway cannot answer, and a stale delegated-routing
+/// entry there would otherwise shadow a freshly published DID document. The
+/// inline helper clears Cache Storage without loading the verified-fetch
+/// shim.
 pub async fn clear_caches() -> Result<(), String> {
-    if crate::gateway::active_gateway_url().is_some() {
-        return Ok(());
-    }
-    ensure_public_shim().await?;
-    js_value(js_clear_caches()).await.map(|_| ())
+    let promise = js_ma_ipfs_clear_caches().map_err(|error| format!("{error:?}"))?;
+    js_value(promise).await.map(|_| ())
+}
+
+/// Which retrieval backend a resolver may use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    /// Trusted gateway when configured, otherwise public (normal reads).
+    Auto,
+    /// Public verified-fetch only, ignoring any configured trusted gateway.
+    Public,
 }
 
 /// DID/IPNS resolver — the browser's [`DidDocumentResolver`]: DID documents are
-/// fetched via IPNS (through the active gateway backend, see [`crate::gateway`])
-/// and verified with `Document::decode` / `validate` / `verify`.
+/// fetched via IPNS (through the selected backend) and verified with
+/// `Document::decode` / `validate` / `verify`.
 pub struct JsVerifiedResolver {
     /// When set, IPNS resolution bypasses verified-fetch's in-memory IPNS
     /// record cache and re-resolves from routing. Used on the login path so a
     /// freshly published DID document is not shadowed by a cached record.
     fresh: bool,
+    backend: Backend,
 }
 
 impl JsVerifiedResolver {
     /// Resolver that may serve cached IPNS records (the default, fast path).
     #[must_use]
     pub const fn new() -> Self {
-        Self { fresh: false }
+        Self {
+            fresh: false,
+            backend: Backend::Auto,
+        }
     }
 
     /// Resolver that forces fresh IPNS resolution for every DID lookup.
     #[must_use]
     pub const fn fresh() -> Self {
-        Self { fresh: true }
+        Self {
+            fresh: true,
+            backend: Backend::Auto,
+        }
+    }
+
+    /// Resolver that always uses the public verified-fetch path. The profile
+    /// lookup queries this in addition to the trusted gateway, because a
+    /// gateway's IPNS view can lag the network.
+    #[must_use]
+    pub const fn public_fresh() -> Self {
+        Self {
+            fresh: true,
+            backend: Backend::Public,
+        }
     }
 
     /// Resolve an `/ipns/<name>` reference to its current `/ipfs/<cid>` path.
@@ -216,22 +253,25 @@ impl JsVerifiedResolver {
         }
         let resource = to_verified_resource(path);
         let mut gateway_failure = None;
-        if let Some(gateway) = crate::gateway::active_gateway_url() {
-            match crate::http::gateway_resolve_ipns(&gateway, &resource).await {
-                Ok(resolved) => return Ok(resolved),
-                Err(crate::http::GatewayError::Unreachable(detail)) => {
-                    log::warn!(
-                        "[ipfs] trusted gateway unreachable ({detail}); falling back to public"
-                    );
-                    crate::gateway::mark_gateway_unavailable();
-                    gateway_failure =
-                        Some(format!("trusted gateway {gateway} unreachable ({detail})"));
-                }
-                Err(crate::http::GatewayError::Failed(detail)) => {
-                    log::warn!(
-                        "[ipfs] trusted gateway IPNS resolve failed for {path} ({detail}); trying public"
-                    );
-                    gateway_failure = Some(format!("trusted gateway {gateway} failed ({detail})"));
+        if self.backend == Backend::Auto {
+            if let Some(gateway) = crate::gateway::active_gateway_url() {
+                match crate::http::gateway_resolve_ipns(&gateway, &resource).await {
+                    Ok(resolved) => return Ok(resolved),
+                    Err(crate::http::GatewayError::Unreachable(detail)) => {
+                        log::warn!(
+                            "[ipfs] trusted gateway unreachable ({detail}); falling back to public"
+                        );
+                        crate::gateway::mark_gateway_unavailable();
+                        gateway_failure =
+                            Some(format!("trusted gateway {gateway} unreachable ({detail})"));
+                    }
+                    Err(crate::http::GatewayError::Failed(detail)) => {
+                        log::warn!(
+                            "[ipfs] trusted gateway IPNS resolve failed for {path} ({detail}); trying public"
+                        );
+                        gateway_failure =
+                            Some(format!("trusted gateway {gateway} failed ({detail})"));
+                    }
                 }
             }
         }
@@ -278,7 +318,7 @@ fn parse_document(bytes: &[u8]) -> Result<ma_core::Document, String> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl DidDocumentResolver for JsVerifiedResolver {
     async fn resolve(&self, did: &str) -> ma_core::Result<ma_core::Document> {
-        resolve_document(did, self.fresh).await
+        resolve_document(did, self.fresh, self.backend).await
     }
 }
 
@@ -286,17 +326,22 @@ impl DidDocumentResolver for JsVerifiedResolver {
 /// is `!Send` and therefore cannot satisfy the native `DidDocumentResolver`
 /// (`Send`) bound. The native build exists only for unit tests.
 #[cfg(target_arch = "wasm32")]
-async fn resolve_document(did: &str, fresh: bool) -> ma_core::Result<ma_core::Document> {
+async fn resolve_document(
+    did: &str,
+    fresh: bool,
+    backend: Backend,
+) -> ma_core::Result<ma_core::Document> {
     let parsed = ma_core::Did::try_from(did).map_err(ma_core::Error::Validation)?;
     let did_key = parsed.base_id();
     let resource = format!("ipns://{}", parsed.ipns);
-    let bytes =
-        fetch_bytes_with(&resource, fresh)
-            .await
-            .map_err(|detail| ma_core::Error::Resolution {
-                did: did_key.clone(),
-                detail,
-            })?;
+    let fetched = match backend {
+        Backend::Auto => fetch_bytes_with(&resource, fresh).await,
+        Backend::Public => public_fetch_bytes(&resource, fresh).await,
+    };
+    let bytes = fetched.map_err(|detail| ma_core::Error::Resolution {
+        did: did_key.clone(),
+        detail,
+    })?;
     parse_document(&bytes).map_err(|detail| ma_core::Error::Resolution {
         did: did_key,
         detail,
@@ -310,6 +355,7 @@ async fn resolve_document(did: &str, fresh: bool) -> ma_core::Result<ma_core::Do
 fn resolve_document(
     did: &str,
     _fresh: bool,
+    _backend: Backend,
 ) -> std::future::Ready<ma_core::Result<ma_core::Document>> {
     std::future::ready(Err(ma_core::Error::Resolution {
         did: did.to_string(),

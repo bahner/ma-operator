@@ -31,14 +31,141 @@ fn load_last_did() -> Option<String> {
 }
 
 async fn verify_existing_identity(did: &str) -> Result<(), String> {
-    let resolver = crate::transport::connection::ipns_resolver();
-    let document = crate::parser::verbs::ma::resolve_did_with_retry(
-        resolver.as_ref(),
+    let document = resolve_profile_document(did).await?;
+    crate::parser::verbs::ma::published_self_matches(&document, did)
+}
+
+/// How long the public path may take to confirm (or beat) a document that the
+/// trusted gateway already returned. Normal delegated-routing lookups finish in
+/// a few seconds; a trusted-only installation must not stall for the full
+/// startup retry budget just because the public path is unreachable.
+const PUBLIC_FRESHNESS_PROBE_MS: u32 = 15_000;
+
+/// Resolve the DID document from both IPFS backends and keep the newest valid
+/// copy.
+///
+/// A trusted gateway resolves IPNS from its own node, whose record can lag the
+/// network (a record published through another runtime is not in its local
+/// store). The public path resolves through delegated routing. Querying both
+/// means the profile restored at login does not depend on which origin — and
+/// therefore which gateway default — the operator was served from.
+async fn resolve_profile_document(did: &str) -> Result<ma_core::Document, String> {
+    let public_resolver = crate::ipfs::JsVerifiedResolver::public_fresh();
+    let public = Box::pin(crate::parser::verbs::ma::resolve_did_with_retry(
+        &public_resolver,
         did,
         crate::http::STARTUP_FETCH_TIMEOUT_MS,
+    ));
+
+    // Off-host (public-only) sessions have exactly one backend; keep the
+    // existing single-source retry behaviour.
+    if crate::gateway::active_gateway_url().is_none() {
+        return public.await;
+    }
+
+    let trusted_resolver = crate::transport::connection::fresh_ipns_resolver();
+    let trusted = Box::pin(crate::parser::verbs::ma::resolve_did_with_retry(
+        trusted_resolver.as_ref(),
+        did,
+        crate::http::STARTUP_FETCH_TIMEOUT_MS,
+    ));
+
+    let mut public = Some(public);
+    let mut trusted = Some(trusted);
+    let mut public_doc = None;
+    let mut public_error = None;
+    let mut trusted_doc = None;
+    let mut trusted_error = None;
+
+    // Wait for the first backend to answer, then give the other one a bounded
+    // grace period. A locally published document may not have propagated to
+    // the network yet, so the gateway can still hold the newest copy.
+    match futures::future::select(
+        public.take().expect("public resolution is pending"),
+        trusted.take().expect("trusted resolution is pending"),
     )
-    .await?;
-    crate::parser::verbs::ma::published_self_matches(&document, did)
+    .await
+    {
+        futures::future::Either::Left((result, remaining_trusted)) => {
+            match result {
+                Ok(doc) => public_doc = Some(doc),
+                Err(error) => public_error = Some(error),
+            }
+            trusted = Some(remaining_trusted);
+        }
+        futures::future::Either::Right((result, remaining_public)) => {
+            match result {
+                Ok(doc) => trusted_doc = Some(doc),
+                Err(error) => trusted_error = Some(error),
+            }
+            public = Some(remaining_public);
+        }
+    }
+
+    if public_doc.is_some() && trusted_doc.is_none() {
+        match futures::future::select(
+            trusted.take().expect("trusted resolution is pending"),
+            gloo_timers::future::TimeoutFuture::new(PUBLIC_FRESHNESS_PROBE_MS),
+        )
+        .await
+        {
+            futures::future::Either::Left((result, _)) => match result {
+                Ok(doc) => trusted_doc = Some(doc),
+                Err(error) => trusted_error = Some(error),
+            },
+            futures::future::Either::Right(((), _)) => {}
+        }
+    } else if trusted_doc.is_some() && public_doc.is_none() {
+        match futures::future::select(
+            public.take().expect("public resolution is pending"),
+            gloo_timers::future::TimeoutFuture::new(PUBLIC_FRESHNESS_PROBE_MS),
+        )
+        .await
+        {
+            futures::future::Either::Left((result, _)) => match result {
+                Ok(doc) => public_doc = Some(doc),
+                Err(error) => public_error = Some(error),
+            },
+            futures::future::Either::Right(((), _)) => {}
+        }
+    } else if public_error.is_some() && trusted_doc.is_none() {
+        // The public attempt failed before the gateway answered. The gateway is
+        // now the only source, so wait for its own retry budget rather than
+        // discarding a possibly successful (slower) resolution.
+        match trusted.take().expect("trusted resolution is pending").await {
+            Ok(doc) => trusted_doc = Some(doc),
+            Err(error) => trusted_error = Some(error),
+        }
+    } else if trusted_error.is_some() && public_doc.is_none() {
+        match public.take().expect("public resolution is pending").await {
+            Ok(doc) => public_doc = Some(doc),
+            Err(error) => public_error = Some(error),
+        }
+    }
+
+    match (trusted_doc, public_doc) {
+        (Some(trusted), Some(public)) => Ok(newer_document(trusted, public)),
+        (Some(doc), None) | (None, Some(doc)) => Ok(doc),
+        (None, None) => Err(match (trusted_error, public_error) {
+            (Some(trusted), Some(public)) => {
+                format!("trusted gateway failed: {trusted}; public path failed: {public}")
+            }
+            (Some(error), None) | (None, Some(error)) => error,
+            (None, None) => "DID document could not be resolved".to_string(),
+        }),
+    }
+}
+
+/// The newer of two valid DID documents. `updatedAt` is canonical RFC 3339 UTC
+/// whole seconds, so it sorts chronologically as text. On a tie the trusted
+/// copy wins: both were published in the same second, and the configured
+/// backend is the one with the local view.
+fn newer_document(trusted: ma_core::Document, public: ma_core::Document) -> ma_core::Document {
+    if public.updated_at > trusted.updated_at {
+        public
+    } else {
+        trusted
+    }
 }
 
 // ── Profile sources: IPFS (authoritative) + local cache (fallback) ────────
@@ -70,23 +197,19 @@ async fn fetch_profile_from_ipfs(
     full_did: &str,
     pass: &str,
 ) -> Result<FetchedProfile, ProfileFetchError> {
-    // Drop verified-fetch's persisted routing caches and resolve with a fresh
-    // (cache-bypassing) resolver. A DID document re-published by a recent `.ma`
-    // publish must not be shadowed by a cached IPNS record, or login would
-    // restore an out-of-date profile (stale aliases/ctx) and overwrite the
-    // newer local copy.
+    // Drop the public path's persisted routing caches first, in every gateway
+    // mode: the login resolver queries both the configured backend and the
+    // public path, and a cached delegated-routing entry must not shadow a fresh
+    // DID document. A DID document re-published by a recent `.ma` publish must
+    // not be missed, or login would restore an out-of-date profile (stale
+    // aliases/ctx) and overwrite the newer local copy.
     if let Err(error) = crate::ipfs::clear_caches().await {
         log::warn!("[profile] could not clear routing caches: {error}");
     }
-    let resolver = crate::transport::connection::fresh_ipns_resolver();
 
-    let doc = crate::parser::verbs::ma::resolve_did_with_retry(
-        resolver.as_ref(),
-        full_did,
-        crate::http::STARTUP_FETCH_TIMEOUT_MS,
-    )
-    .await
-    .map_err(ProfileFetchError::Unavailable)?;
+    let doc = resolve_profile_document(full_did)
+        .await
+        .map_err(ProfileFetchError::Unavailable)?;
 
     crate::parser::verbs::ma::published_self_matches(&doc, full_did)
         .map_err(ProfileFetchError::Rejected)?;
@@ -1158,7 +1281,37 @@ fn trigger_download(filename: &str, content: &str) {
 
 #[cfg(test)]
 mod tests {
+    use super::newer_document;
     use crate::identity::validate_new_passphrase;
+
+    fn document(updated_at: &str, marker: &str) -> ma_core::Document {
+        let mut document = ma_core::generate_identity_from_secret([7u8; 32])
+            .expect("identity")
+            .document;
+        document.updated_at = updated_at.to_string();
+        document.created_at = marker.to_string();
+        document
+    }
+
+    #[test]
+    fn newer_document_prefers_the_later_updated_at() {
+        let chosen = newer_document(
+            document("2026-12-10T12:00:00Z", "trusted"),
+            document("2026-12-10T12:00:01Z", "public"),
+        );
+
+        assert_eq!(chosen.updated_at, "2026-12-10T12:00:01Z");
+    }
+
+    #[test]
+    fn newer_document_keeps_the_trusted_copy_on_a_tie() {
+        let chosen = newer_document(
+            document("2026-12-10T12:00:00Z", "trusted"),
+            document("2026-12-10T12:00:00Z", "public"),
+        );
+
+        assert_eq!(chosen.created_at, "trusted");
+    }
 
     #[test]
     fn short_passphrase_is_rejected() {

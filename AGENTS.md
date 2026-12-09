@@ -649,6 +649,17 @@ keeps the local profile and skips the merge. When the remote profile does win,
 it is merged into the restored local config so local-only `.z.*` sources are
 never discarded before the selected z manifest has been fetched and validated.
 
+Profile lookup must not depend on the serving origin's gateway default. A
+trusted gateway resolves IPNS from its own node, whose record can lag (or miss)
+a record published through another runtime, so the login path queries the
+trusted gateway and the public verified-fetch path concurrently
+(`resolve_profile_document` in `src/landing.rs`) and keeps the document with
+the later `updatedAt`. The configured backend is the fallback when the public
+path is unreachable, and the public path is bounded by
+`PUBLIC_FRESHNESS_PROBE_MS` once the gateway has answered. Public resolution on
+this path is always fresh (`JsVerifiedResolver::public_fresh()`), and the
+delegated-routing Cache Storage is cleared even in trusted-gateway mode.
+
 ---
 
 ## `.ma` — trusted runtime control
@@ -965,10 +976,14 @@ runtime and held in `src/gateway.rs`:
 `index.html` defines `window.maIpfsLoad()`, which appends the module script on
 first use; `src/ipfs.rs`'s `ensure_public_shim()` awaits it before any
 `window.maIpfs` call, and `preload_public_shim()` warms it at startup only in
-public mode. A session that only uses a trusted gateway never downloads or
-instantiates the bundle. `make js-bundle` stamps the `?v=` cache-busting hash
-onto the loader's `.src` in `index.html` (there is no `<script src>` tag for
-`ipfs.js`).
+public mode. A trusted-gateway session never loads it for ordinary reads, but
+login probes the public path for a newer DID document, so it may be loaded
+there when that probe runs. The same inline script defines
+`window.maIpfsClearCaches()`, which deletes Cache Storage without loading the
+bundle; the login path calls it in every gateway mode so a stale
+delegated-routing entry cannot shadow a fresh DID document.
+`make js-bundle` stamps the `?v=` cache-busting hash onto the loader's `.src` in
+`index.html` (there is no `<script src>` tag for `ipfs.js`).
 
 The shim creates its own `createVerifiedFetch` instance with the gateway pair
 Helia's HTTP transport recommends (`trustless-gateway.link` and

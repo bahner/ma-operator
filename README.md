@@ -275,6 +275,10 @@ reference in the DID document.
    `.my.z`, then lazily fetches the manifest and replaces `.z.*`. Local `.z.*`
    sources survive that merge; they are only replaced once the selected manifest
    has been fetched and validated.
+- The DID document lookup queries both the configured trusted gateway and the
+   public verified-fetch path and keeps the newer `updatedAt`. A gateway's IPNS
+   record can lag (or miss) a record published through another runtime, so the
+   restored profile no longer depends on which origin served the operator.
 - If the resolved DID document's `updatedAt` predates the local
    `.my.profile.published_at`, IPNS is lagging (or the final DID publish
    failed): the local profile is kept instead of being overwritten by the older
