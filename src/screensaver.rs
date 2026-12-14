@@ -3,6 +3,7 @@
 /// did:ma: actor widgets wander around with trajectory trails.
 /// #entity fragments group together around actors, move as a formation,
 /// then split apart and scatter.
+/// One small yellow babelfish swims between the actors.
 ///
 /// Any keypress or click dismisses it.
 use leptos::prelude::*;
@@ -41,6 +42,11 @@ const GROUP_DURATION: f64 = 160.0; // frames a group stays together
 const SPLIT_SPEED: f64 = 2.6;
 const ACTOR_SPEED: f64 = 0.65;
 const FREE_SPEED: f64 = 0.35;
+const FISH_SPEED: f64 = 1.5; // pixels/frame
+const FISH_MAX_PITCH: f64 = std::f64::consts::PI / 18.0; // ±10 degrees
+const FISH_PITCH_RATE: f64 = 0.012; // radians/frame
+const FISH_ARRIVE_RADIUS: f64 = 56.0;
+const FISH_TRAIL_LEN: usize = 16;
 
 #[derive(Clone)]
 enum EntityMode {
@@ -98,6 +104,19 @@ struct Actor {
     colour_idx: usize,
     /// Frames until this actor tries to attract entities
     attract_timer: f64,
+}
+
+/// A single small yellow babelfish that swims from actor to actor.
+struct Babelfish {
+    x: f64,
+    y: f64,
+    /// +1 when swimming right, -1 when swimming left (never upside down).
+    facing: f64,
+    /// Nose pitch in radians, clamped to ±10 degrees.
+    pitch: f64,
+    target_actor: usize,
+    wiggle_phase: f64,
+    trail: Vec<(f64, f64)>,
 }
 
 #[component]
@@ -258,6 +277,29 @@ fn start_atc_animation(canvas: &HtmlCanvasElement) {
             }
         })
         .collect();
+
+    let fish_start_x = wf / 2.0;
+    let fish_start_y = hf / 2.0;
+    let fish_facing =
+        actors_init.first().map_or(
+            1.0,
+            |actor| {
+                if actor.x >= fish_start_x {
+                    1.0
+                } else {
+                    -1.0
+                }
+            },
+        );
+    let babelfish = Rc::new(RefCell::new(Babelfish {
+        x: fish_start_x,
+        y: fish_start_y,
+        facing: fish_facing,
+        pitch: 0.0,
+        target_actor: 0,
+        wiggle_phase: 0.0,
+        trail: Vec::new(),
+    }));
 
     let actors: Rc<RefCell<Vec<Actor>>> = Rc::new(RefCell::new(actors_init));
     let entities: Rc<RefCell<Vec<Entity>>> = Rc::new(RefCell::new(entities_init));
@@ -585,6 +627,51 @@ fn start_atc_animation(canvas: &HtmlCanvasElement) {
                 }
             }
 
+            // Update the babelfish: swim left/right among the actors with a
+            // gentle ±10° pitch, keeping upright at all times.
+            {
+                let mut fish = babelfish.borrow_mut();
+                fish.wiggle_phase += 0.45;
+                let (fx, fy) = (fish.x, fish.y);
+                fish.trail.push((fx, fy));
+                if fish.trail.len() > FISH_TRAIL_LEN {
+                    fish.trail.remove(0);
+                }
+                if let Some(target) = av.get(fish.target_actor) {
+                    let dx = target.x - fish.x;
+                    let dy = target.y - fish.y;
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist < FISH_ARRIVE_RADIUS && av.len() > 1 {
+                        fish.target_actor = (fish.target_actor + 1) % av.len();
+                    }
+                    if dx.abs() > 24.0 {
+                        fish.facing = if dx > 0.0 { 1.0 } else { -1.0 };
+                    }
+                    let desired_pitch = (dy / dx.abs().max(1.0))
+                        .atan()
+                        .clamp(-FISH_MAX_PITCH, FISH_MAX_PITCH);
+                    let pitch_diff = desired_pitch - fish.pitch;
+                    fish.pitch += pitch_diff.clamp(-FISH_PITCH_RATE, FISH_PITCH_RATE);
+                }
+                fish.x += fish.facing * FISH_SPEED * fish.pitch.cos();
+                fish.y += FISH_SPEED * fish.pitch.sin();
+                let edge = 16.0;
+                if fish.x < edge {
+                    fish.x = edge;
+                    fish.facing = 1.0;
+                } else if fish.x > wf - edge {
+                    fish.x = wf - edge;
+                    fish.facing = -1.0;
+                }
+                if fish.y < edge {
+                    fish.y = edge;
+                    fish.pitch = fish.pitch.min(0.0);
+                } else if fish.y > hf - edge {
+                    fish.y = hf - edge;
+                    fish.pitch = fish.pitch.max(0.0);
+                }
+            }
+
             // ── 5. Draw: connection lines first (behind everything)
             // Proximity web — faint lines from any nearby actor to any entity
             for ent in ev.iter() {
@@ -731,6 +818,82 @@ fn start_atc_animation(canvas: &HtmlCanvasElement) {
                 ctx.set_text_baseline("middle");
                 ctx.fill_text(ent.fragment, ent.x + 6.0, ent.y)
                     .unwrap_or(());
+                ctx.restore();
+            }
+
+            // ── 8. Draw the babelfish — one small yellow fish
+            {
+                let fish = babelfish.borrow();
+                let yellow = "#ffe45c";
+
+                // Fading wake behind the fish
+                let trail_len = fish.trail.len();
+                for (ti, (tx, ty)) in fish.trail.iter().enumerate() {
+                    let alpha = (usize_to_f64(ti) / usize_to_f64(trail_len)) * 0.18;
+                    ctx.save();
+                    ctx.set_global_alpha(alpha);
+                    ctx.set_fill_style_str(yellow);
+                    ctx.begin_path();
+                    ctx.arc(*tx, *ty, 1.2, 0.0, std::f64::consts::TAU)
+                        .unwrap_or(());
+                    ctx.fill();
+                    ctx.restore();
+                }
+
+                let sway = (fish.wiggle_phase * 0.6).sin() * 0.04;
+                let wag = fish.wiggle_phase.sin() * 2.5;
+                ctx.save();
+                ctx.translate(fish.x, fish.y).unwrap_or(());
+                // Mirror for leftward swimming, then pitch ±10°; never inverted.
+                ctx.scale(fish.facing, 1.0).unwrap_or(());
+                ctx.rotate(fish.pitch + sway).unwrap_or(());
+
+                // Soft halo
+                ctx.set_global_alpha(0.10);
+                ctx.set_fill_style_str(yellow);
+                ctx.begin_path();
+                ctx.arc(0.0, 0.0, 12.0, 0.0, std::f64::consts::TAU)
+                    .unwrap_or(());
+                ctx.fill();
+
+                // Forked tail, wagging
+                ctx.set_global_alpha(0.95);
+                ctx.set_fill_style_str("#ffd633");
+                ctx.begin_path();
+                ctx.move_to(-5.5, 0.0);
+                ctx.line_to(-12.5, -5.0 + wag);
+                ctx.line_to(-9.0, 0.0);
+                ctx.line_to(-12.5, 5.0 + wag);
+                ctx.close_path();
+                ctx.fill();
+
+                // Dorsal fin
+                ctx.set_fill_style_str("#f0c020");
+                ctx.begin_path();
+                ctx.move_to(2.5, -6.5);
+                ctx.line_to(-0.5, -10.0);
+                ctx.line_to(-3.5, -5.5);
+                ctx.close_path();
+                ctx.fill();
+
+                // Short, rounded body
+                ctx.set_fill_style_str(yellow);
+                ctx.begin_path();
+                ctx.move_to(9.0, 0.0);
+                ctx.quadratic_curve_to(3.5, -8.0, -6.0, -2.0);
+                ctx.line_to(-6.0, 2.0);
+                ctx.quadratic_curve_to(3.5, 8.0, 9.0, 0.0);
+                ctx.close_path();
+                ctx.fill();
+
+                // Eye
+                ctx.set_global_alpha(1.0);
+                ctx.set_fill_style_str("#1a1a08");
+                ctx.begin_path();
+                ctx.arc(5.0, -2.0, 1.15, 0.0, std::f64::consts::TAU)
+                    .unwrap_or(());
+                ctx.fill();
+
                 ctx.restore();
             }
         }
