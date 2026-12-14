@@ -279,6 +279,9 @@ reference in the DID document.
    public verified-fetch path and keeps the newer `updatedAt`. A gateway's IPNS
    record can lag (or miss) a record published through another runtime, so the
    restored profile no longer depends on which origin served the operator.
+- If the profile has to be restored from the local cache, Operator republishes
+   it through the trusted runtime after connecting, restoring the DID document
+   and IPNS record. Set `.my.identity.auto-publish` to `false` to disable this.
 - If the resolved DID document's `updatedAt` predates the local
    `.my.profile.published_at`, IPNS is lagging (or the final DID publish
    failed): the local profile is kept instead of being overwritten by the older

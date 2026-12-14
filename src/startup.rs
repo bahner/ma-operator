@@ -9,7 +9,7 @@ use crate::{
     i18n::{t, tf},
     identity::storage::load_history,
     parser::verbs::ma::ConnectMaOutcome,
-    state::{AppState, SessionState},
+    state::{AppState, MaOp, SessionState},
     transport,
 };
 
@@ -42,6 +42,12 @@ pub(crate) async fn startup_local_ma(
 
 fn select_startup_ma(field: Option<String>) -> Option<String> {
     field.filter(|did| crate::parser::verbs::is_bare_ma_did(did))
+}
+
+/// Auto-publish is enabled unless the profile explicitly disables it.
+fn auto_publish_enabled(cfg: &OperatorConfig) -> bool {
+    cfg.get(".my.identity.auto-publish")
+        .is_none_or(|value| !value.trim().eq_ignore_ascii_case("false"))
 }
 
 pub(crate) async fn startup_load_config(
@@ -470,6 +476,10 @@ pub(crate) async fn startup_connect(
                 startup_enter,
             )
             .await;
+            let connected_runtime = match &ma_outcome {
+                ConnectMaOutcome::Ready { did } => Some(did.clone()),
+                _ => None,
+            };
             // Restore the selected z tree whether or not the runtime answered.
             // The manifest lives in IPFS; only evaluating `.z.scheme` needs a
             // live runtime, and that remains gated below.
@@ -478,19 +488,32 @@ pub(crate) async fn startup_connect(
                 queue_startup_zscheme(&state, config);
             }
             if should_queue_startup_enter(&ma_outcome) {
-                let discovered_runtime_did = match &ma_outcome {
-                    ConnectMaOutcome::Ready { did } => Some(did.as_str()),
-                    _ => None,
-                };
-                if let Some(did) = discovered_runtime_did {
+                if let Some(did) = connected_runtime.as_deref() {
                     ensure_standard_runtime_alias(&username, config, did).await;
                 }
-                queue_startup_context(&state, config, discovered_runtime_did);
+                queue_startup_context(&state, config, connected_runtime.as_deref());
             } else {
                 state.startup_enter.update_untracked(|v| {
                     let _ = v.take();
                 });
                 state.push_system(skip_startup_enter_message(&ma_outcome));
+            }
+            // Login restored the local cache because the authoritative profile
+            // was unavailable. Now that a runtime is connected, publish the
+            // cached profile again so the DID document and IPNS record are
+            // restored for every origin and device.
+            if state.startup_profile_from_cache.get_untracked() {
+                state.startup_profile_from_cache.set(false);
+                match connected_runtime {
+                    Some(runtime_did) if auto_publish_enabled(&config.get_untracked()) => {
+                        state.ma_queue.update(|queue| {
+                            queue.push_back(MaOp::Republish {
+                                trusted_ma: runtime_did,
+                            });
+                        });
+                    }
+                    _ => state.push_error(t("msg-identity-not-published")),
+                }
             }
         }
         Err(e) => state.push_error(tf("msg-iroh-failed", &[("e", &e)])),
@@ -516,8 +539,8 @@ pub(crate) fn queue_startup_zscheme(state: &AppState, config: RwSignal<OperatorC
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_standard_runtime_alias, normalise_z_reference, normalize_startup_enter,
-        queue_startup_context, queue_startup_zscheme, select_startup_ma,
+        apply_standard_runtime_alias, auto_publish_enabled, normalise_z_reference,
+        normalize_startup_enter, queue_startup_context, queue_startup_zscheme, select_startup_ma,
         should_queue_startup_enter, single_z_scheme_source, standard_runtime_enter,
         startup_ctx_enter, validate_z_manifest, validate_z_source,
     };
@@ -610,6 +633,18 @@ mod tests {
             select_startup_ma(Some("did:ma:new".to_string())),
             Some("did:ma:new".to_string())
         );
+    }
+
+    #[test]
+    fn auto_publish_defaults_on_and_honours_an_explicit_false() {
+        let mut cfg = OperatorConfig::new();
+        assert!(auto_publish_enabled(&cfg));
+
+        cfg.set(".my.identity.auto-publish", " FALSE ");
+        assert!(!auto_publish_enabled(&cfg));
+
+        cfg.set(".my.identity.auto-publish", "true");
+        assert!(auto_publish_enabled(&cfg));
     }
 
     #[test]

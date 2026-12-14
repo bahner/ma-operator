@@ -660,6 +660,17 @@ path is unreachable, and the public path is bounded by
 this path is always fresh (`JsVerifiedResolver::public_fresh()`), and the
 delegated-routing Cache Storage is cleared even in trusted-gateway mode.
 
+When no authoritative profile pointer can be read (the DID document does not
+resolve, or it carries no `ma.profile`), and login restores the origin-local
+cache, `startup_connect` queues `MaOp::Republish` once the trusted runtime has
+connected. That re-uploads the local profile and republishes the DID document
+without republishing `.z`, which restores the IPNS record for every other
+origin and device. A document whose profile CID exists but whose blob cannot be
+fetched does not trigger a republish, because that could overwrite a newer
+remote profile with the local copy. The republish is also skipped (and
+`msg-identity-not-published` is shown) when no runtime connected or
+`.my.identity.auto-publish` is explicitly `false`.
+
 ---
 
 ## `.ma` — trusted runtime control

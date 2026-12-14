@@ -184,8 +184,11 @@ struct FetchedProfile {
 }
 
 enum ProfileFetchError {
-    /// IPFS could not supply the profile (resolve/fetch failure or no `ma.profile`).
-    Unavailable(String),
+    /// IPFS could not supply the profile (resolve/fetch failure or no
+    /// `ma.profile`). `republish` is true only when no authoritative profile
+    /// pointer could be read, so republishing the local copy cannot overwrite
+    /// a newer remote profile.
+    Unavailable { cause: String, republish: bool },
     /// The passphrase or profile was rejected — never fall back to the cache.
     Rejected(String),
 }
@@ -207,9 +210,12 @@ async fn fetch_profile_from_ipfs(
         log::warn!("[profile] could not clear routing caches: {error}");
     }
 
-    let doc = resolve_profile_document(full_did)
-        .await
-        .map_err(ProfileFetchError::Unavailable)?;
+    let doc = resolve_profile_document(full_did).await.map_err(|cause| {
+        ProfileFetchError::Unavailable {
+            cause,
+            republish: true,
+        }
+    })?;
 
     crate::parser::verbs::ma::published_self_matches(&doc, full_did)
         .map_err(ProfileFetchError::Rejected)?;
@@ -222,12 +228,21 @@ async fn fetch_profile_from_ipfs(
         _ => None,
     };
 
-    let profile_cid = crate::parser::verbs::doc_profile_cid(&doc)
-        .ok_or_else(|| ProfileFetchError::Unavailable(t("profile-no-cid-in-doc")))?;
+    let profile_cid = crate::parser::verbs::doc_profile_cid(&doc).ok_or_else(|| {
+        ProfileFetchError::Unavailable {
+            cause: t("profile-no-cid-in-doc"),
+            republish: true,
+        }
+    })?;
 
     let cbor = crate::http::fetch_cid_bytes_retrying(&profile_cid)
         .await
-        .map_err(ProfileFetchError::Unavailable)?;
+        .map_err(|cause| ProfileFetchError::Unavailable {
+            cause,
+            // The document names an authoritative profile; a failed fetch is
+            // not evidence that the local copy is newer. Never replace it.
+            republish: false,
+        })?;
 
     let profile_key = profile_crypto::derive_key(pass);
     // Profiles are always encrypted. There is deliberately no plaintext or
@@ -536,6 +551,9 @@ pub fn Landing() -> impl IntoView {
             let pass = password.get_untracked();
             let confirm = confirm_password.get_untracked();
             error.set(String::new());
+            // Cleared here and set only when login had to restore the
+            // origin-local cache. Consumed once by startup_connect.
+            state.startup_profile_from_cache.set(false);
 
             // ── Ny ────────────────────────────────────────────────────────
             if current_mode == Mode::New {
@@ -692,7 +710,7 @@ pub fn Landing() -> impl IntoView {
                         status.set(String::new());
                         finish_login(fetched.id, uname, pass, false, state2);
                     }
-                    Err(ProfileFetchError::Unavailable(cause)) => {
+                    Err(ProfileFetchError::Unavailable { cause, republish }) => {
                         // IPFS could not supply the profile — restore the local cache.
                         match restore_profile_from_local(&uname, &pass).await {
                             Ok(fetched) => {
@@ -700,6 +718,12 @@ pub fn Landing() -> impl IntoView {
                                 status.set(String::new());
                                 state2
                                     .push_system(tf("login-restored-from-cache", &[("e", &cause)]));
+                                // Mark the session for one republish after the
+                                // runtime connects, but only when no
+                                // authoritative profile pointer was seen.
+                                if republish {
+                                    state2.startup_profile_from_cache.set(true);
+                                }
                                 finish_login(fetched.id, uname, pass, false, state2);
                             }
                             Err(local_err) => {

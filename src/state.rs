@@ -267,6 +267,11 @@ pub enum OutboxTask {
 pub enum MaOp {
     /// Publish the profile and DID document to the trusted runtime.
     Publish { trusted_ma: String },
+    /// Re-upload the profile and republish the DID document without
+    /// republishing `.z`. Used after login restored the local cache because
+    /// the authoritative profile (and therefore the IPNS record) was
+    /// unavailable.
+    Republish { trusted_ma: String },
     /// Select a trusted runtime by bare DID.
     Set { did: String },
     /// Claim and discover a local runtime on the given port.
@@ -306,6 +311,10 @@ pub struct AppState {
     /// Runtime DID or HTTP URL from the landing page runtime field (`?ma=` or user entry).
     /// Consumed once by `startup_connect` to auto-connect after login.
     pub startup_ma: RwSignal<Option<String>>,
+    /// Set when login could not fetch the authoritative profile and restored
+    /// the origin-local cache instead. Consumed once after the runtime
+    /// connects, to republish the profile and restore the IPNS record.
+    pub startup_profile_from_cache: RwSignal<bool>,
     /// Z tree manifest CID from `?z=`, consumed once while loading the profile.
     pub startup_z: RwSignal<Option<String>>,
     /// Terminal QR intent opened by `.my.*!qr`.
@@ -353,6 +362,7 @@ impl AppState {
             prefill_input: RwSignal::new(None),
             startup_enter: RwSignal::new(None),
             startup_ma: RwSignal::new(None),
+            startup_profile_from_cache: RwSignal::new(false),
             startup_z: RwSignal::new(None),
             qr_intent: RwSignal::new(None),
             secret_dialog: RwSignal::new(false),

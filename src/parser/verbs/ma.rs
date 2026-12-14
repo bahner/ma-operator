@@ -132,6 +132,14 @@ async fn process_ma_op(op: MaOp, state: &AppState, config: RwSignal<OperatorConf
             ));
             publish_with_trusted_ma(trusted_ma, config, state).await;
         }
+        MaOp::Republish { trusted_ma } => {
+            let timeout_secs = ma_timeout_secs(&config.get_untracked());
+            state.push_system(tf(
+                "msg-identity-first-publish",
+                &[("seconds", &timeout_secs.to_string())],
+            ));
+            queue_profile_publish(trusted_ma, config, state, None, false, false, false).await;
+        }
         MaOp::Set { did } => set_trusted_runtime(&did, state, config),
         MaOp::Claim { port } => {
             let Some(session) = state.session.get_untracked() else {
