@@ -114,6 +114,10 @@ impl SchemeCtx for EvalCtx {
         Ok(bytes)
     }
 
+    fn epoch(&self) -> Result<i64, String> {
+        Ok((js_sys::Date::now() / 1000.0) as i64)
+    }
+
     // ── Async ─────────────────────────────────────────────────────────────
 
     fn fetch_path<'a>(&'a self, path: &'a str) -> LocalBoxFuture<'a, Result<String, String>> {
