@@ -975,9 +975,10 @@ runtime and held in `src/gateway.rs`:
   failure cannot silently divert the whole session to upstream. The saved
   preference is untouched, and re-selecting the gateway resets the cooldown. A
   gateway that answers with a non-success status (e.g. 404) falls back for that
-  read only and does not disable the gateway. Gateway reads have a short
-  deadline (`GATEWAY_TIMEOUT_MS`, 5 s); a hung or misconfigured gateway must not
-  stall startup resolution for half a minute.
+  read only and does not disable the gateway. Gateway reads have a
+  deadline (`GATEWAY_TIMEOUT_MS`, 30 s) so a cold CID fetch has time to complete;
+  a hung or misconfigured gateway must still not stall startup resolution
+  indefinitely.
 - **Errors name both attempts.** When the gateway was tried and the public path
   then fails too, the reported error includes the gateway failure
   (`trusted gateway <url> failed (…); public verified-fetch failed: …`). A

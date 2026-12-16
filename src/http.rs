@@ -19,11 +19,11 @@ use web_time::{Duration, Instant};
 /// warmed up.
 pub const STARTUP_FETCH_TIMEOUT_MS: u32 = 120_000;
 
-/// Trusted gateway read timeout. A local Kubo responds within a few seconds, so
-/// a short deadline is plenty; a hung or misconfigured gateway must not stall
-/// the UI indefinitely. Keep this short: a stale or wrong gateway URL must fall
-/// back to the public path in a few seconds, not after half a minute.
-pub const GATEWAY_TIMEOUT_MS: u32 = 5_000;
+/// Trusted gateway read timeout. A gateway can legitimately take a while to
+/// fetch a cold CID (DHT lookup, bitswap), especially a remote one, so 5 s is
+/// too short and causes needless fallback to the public path. A hung or
+/// misconfigured gateway must still not stall the UI indefinitely.
+pub const GATEWAY_TIMEOUT_MS: u32 = 30_000;
 
 /// Exponential backoff between startup/profile fetch retry attempts. A freshly
 /// published block can take time to propagate through delegated routing, so the
