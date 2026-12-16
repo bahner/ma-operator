@@ -324,18 +324,9 @@ fn eval_control(
         ".ma" => {
             let (verb, ma_args) = match op {
                 DotOp::Get if args.is_empty() => ("publish", Vec::new()),
-                DotOp::Set(value) => {
-                    let value = value.trim();
-                    if value == "claim" {
-                        ("claim", Vec::new())
-                    } else if let Some(port) = value.strip_prefix("claim ") {
-                        ("claim", vec![port.trim().to_string()])
-                    } else {
-                        ("set", vec![value.to_string()])
-                    }
-                }
+                DotOp::Set(value) => ("set", vec![value.trim().to_string()]),
                 _ => {
-                    state.push_error("usage: .ma | .ma: did:ma:… | .ma: claim [port]");
+                    state.push_error("usage: .ma | .ma: did:ma:…");
                     return;
                 }
             };

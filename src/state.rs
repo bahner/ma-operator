@@ -274,8 +274,6 @@ pub enum MaOp {
     Republish { trusted_ma: String },
     /// Select a trusted runtime by bare DID.
     Set { did: String },
-    /// Claim and discover a local runtime on the given port.
-    Claim { port: u16 },
 }
 
 // ── App state (reactive) ───────────────────────────────────────────────────

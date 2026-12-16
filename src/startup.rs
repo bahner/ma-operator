@@ -2,6 +2,7 @@
 
 use leptos::prelude::*;
 use std::collections::BTreeMap;
+use wasm_bindgen_futures::spawn_local;
 use web_time::{Duration, Instant};
 
 use crate::{
@@ -452,6 +453,10 @@ pub(crate) async fn startup_connect(
     let sender_did = sess.sender_did.clone();
     let created_at = sess.created_at.clone();
     let username = sess.username.clone();
+    let claim_state = state.clone();
+    spawn_local(async move {
+        crate::parser::verbs::ma::attempt_local_runtime_claim(&claim_state).await;
+    });
     state.push_system(t("msg-connecting"));
     match transport::connect(
         iroh_key,

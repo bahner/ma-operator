@@ -165,7 +165,7 @@ Makefile
 - [x] Send reply (`.my.inbox.N!reply [body]`)
 - [x] Lazy DID / CID traversal (`.my.inbox.N.sender.created_at`)
 - [x] `doc_cache` — in-memory JSON cache for traversal results
-- [x] `.ma` trusted-runtime control — select by DID, explicitly claim localhost, publish profile
+- [x] `.ma` trusted-runtime control — select by DID, publish profile, and silently claim a local-origin runtime at login
 - [x] i18n — async FTL translation, BCP-47 language detection, per-profile `.my.i18n`
 - [x] Reactive UI language — landing page rerenders on profile switch / `.my.i18n` change
 - [x] `ma.type = "agent"` and `ma.lang` in published DID documents
@@ -681,8 +681,6 @@ document as the string field `ma.ma`.
 
 Commands:
 - `.ma: did:ma:trustedruntime` selects a bare runtime DID without network discovery.
-- `.ma: claim [port]` explicitly claims and discovers localhost, default port 5003,
-  then stores the discovered bare DID as the trusted runtime.
 - `.ma` pings the selected runtime, publishes the direct `.z.*` sources and their
   DAG-CBOR manifest automatically, and stores the manifest CID in `.my.z` before
   serialising the profile. It then publishes the encrypted profile and DID
@@ -699,9 +697,14 @@ An empty `.z` clears `.my.z` and prints a warning. `.ma` still publishes the
 profile, while `.z!publish` fails the command. A profile cannot work without a
 zscheme source; see https://github.com/bahner/zscheme.
 
-Normal startup never probes localhost. Landing resolves the entered identity's
-DID document and prefers its valid `ma.ma`; a valid `?ma=` DID is only selected
-when the document has no trusted runtime and otherwise remains an alternative.
+Normal startup never probes localhost, except when the operator page itself is
+served from `http://localhost` or `http://127.0.0.1`: login then makes one silent
+best-effort claim against the page's own origin (including its port) and prints
+the "claimed local runtime on port" line only when the claim succeeds. Any other
+origin never probes localhost, so the browser's local-network-access permission
+prompt is never triggered. Landing resolves the entered identity's DID document
+and prefers its valid `ma.ma`; a valid `?ma=` DID is only selected when the
+document has no trusted runtime and otherwise remains an alternative.
 
 Prerequisites for publish to work:
 1. [IPFS Desktop](https://docs.ipfs.tech/install/ipfs-desktop/) — provides Kubo

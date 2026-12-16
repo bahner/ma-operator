@@ -108,8 +108,6 @@ fn my() -> Vec<String> {
         t("help-aliases-del"),
         t("help-aliases-qr"),
         String::new(),
-        t("help-runtime-discover"),
-        String::new(),
         t("help-identity"),
         t("help-identity-did"),
         t("help-identity-publish"),

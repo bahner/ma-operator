@@ -84,7 +84,7 @@ Your data lives under `.my.*`:
 .my.identity.did          your public DID — share this freely
 .my.aliases               short names for long DIDs
 .my.inbox                 incoming messages
-.my.documents             your notes and drafts
+.my.doc                   your notes and drafts
 .my.config                appearance and behaviour settings
 ```
 
@@ -140,8 +140,8 @@ Browse them:
 ```
 .my.inbox              list all messages
 .my.inbox.3            read message 3
-.my.inbox.3:reply      open the editor to write a reply
-.my.inbox.3:reply Hi!  reply immediately, no editor
+.my.inbox.3!reply      open the editor to write a reply
+.my.inbox.3!reply Hi!  reply immediately, no editor
 .my.inbox.3:           delete message 3
 ```
 
@@ -160,9 +160,9 @@ operator has a built-in text editor (CodeMirror 6) for writing and storing notes
 Documents are stored in your local config tree and survive browser restarts:
 
 ```
-.my.documents.notes!edit          open the editor
-.my.documents.notes!eval          run the document as terminal commands
-.my.documents.notes!fetch <cid>   import a document from IPFS by CID
+.my.doc.notes!edit          open the editor
+.my.doc.notes!eval          run the document as terminal commands
+.my.doc.notes!fetch <cid>   import a document from IPFS by CID
 ```
 
 `!eval` has one evaluation context: the document is run exactly as if you had
@@ -219,9 +219,10 @@ Select a trusted runtime by DID:
 .ma: did:ma:trustedruntime
 ```
 
-If you run `ma` locally, discover and select it explicitly with `.ma: claim`.
-Add a port for a non-default local instance, for example `.ma: claim 5009`.
-Normal login never probes localhost.
+When the operator page itself is served from `http://localhost` or
+`http://127.0.0.1`, login makes a silent best-effort claim against the same
+origin (including its port) and reports only a successful claim. Any other
+origin never probes localhost.
 
 Publish your `.z` manifest, encrypted profile, and DID document through the
 selected runtime with:

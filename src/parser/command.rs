@@ -767,28 +767,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_dot_ma_claim_with_optional_port() {
-        let cfg = OperatorConfig::new();
-
-        assert_eq!(
-            parse(".ma: claim", &cfg),
-            Ok(Command::DotCommand {
-                path: ".ma".to_string(),
-                op: DotOp::Set("claim".to_string()),
-                args: vec![],
-            })
-        );
-        assert_eq!(
-            parse(".ma: claim 5009", &cfg),
-            Ok(Command::DotCommand {
-                path: ".ma".to_string(),
-                op: DotOp::Set("claim 5009".to_string()),
-                args: vec![],
-            })
-        );
-    }
-
-    #[test]
     fn parses_did_target_without_verb() {
         let cfg = OperatorConfig::new();
         let cmd = parse(

@@ -39,14 +39,6 @@ pub struct HttpTextResponse {
     pub body: String,
 }
 
-/// GET a URL and return the response body as text, aborting the request on timeout.
-pub async fn fetch_url_text_timeout(url: &str, timeout_ms: u32) -> Result<String, String> {
-    let opts = web_sys::RequestInit::new();
-    opts.set_method("GET");
-    let resp = fetch_with_timeout(url, &opts, timeout_ms).await?;
-    response_text(resp).await
-}
-
 /// POST a JSON body and return both status and response body as text, aborting on timeout.
 pub async fn post_json_text_timeout(
     url: &str,
@@ -93,18 +85,6 @@ pub(crate) async fn fetch_with_timeout(
             Err(format!("timeout after {timeout_ms}ms"))
         }
     }
-}
-
-async fn response_text(resp: web_sys::Response) -> Result<String, String> {
-    if !resp.ok() {
-        return Err(format!("HTTP {}", resp.status()));
-    }
-    let text_val = JsFuture::from(resp.text().map_err(|e| format!("{e:?}"))?)
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-    text_val
-        .as_string()
-        .ok_or_else(|| "response is not a string".to_string())
 }
 
 /// Fetch raw bytes for a bare CID via verified-fetch.
