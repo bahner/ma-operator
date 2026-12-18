@@ -15,16 +15,31 @@ use crate::{config::OperatorConfig, parser::command, state::AppState};
 
 const UI_BRIDGE_PATH: &str = ".my.ui";
 const UI_BRIDGE_ERROR: &str = ".my.ui is operator's read-only UI host ABI, not a config path; the supported verbs are place, presence, presence-clear, remove, and clear. Friendly helpers come from zscheme's operator.zscheme";
+const EVENT_ENVELOPE_PATH: &str = ".my.event";
+const EVENT_ENVELOPE_ERROR: &str = ".my.event is operator's read-only event envelope ABI, not a config path; the supported leaves are from, to, and message_id";
 
 // Re-exports used by scheme/mod.rs and callers outside this module.
 pub use ma_zscheme::host::Ctx;
 
 // ── Evaluation context ─────────────────────────────────────────────────────
 
+/// Metadata for the inbound network event currently being handled.
+///
+/// Operator exposes these fields read-only to `on-event` through the reserved
+/// `.my.event.*` paths. Local events and ordinary command evaluation carry no
+/// event context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventContext {
+    pub from: String,
+    pub to: String,
+    pub message_id: String,
+}
+
 /// Host context threaded through every recursive eval call.
 pub struct EvalCtx {
     pub state: AppState,
     pub config: RwSignal<OperatorConfig>,
+    pub event_context: Option<EventContext>,
 }
 
 // ── SchemeCtx implementation ───────────────────────────────────────────────
@@ -38,6 +53,9 @@ impl SchemeCtx for EvalCtx {
         match parse(cmd, &cfg) {
             Err(e) => Err(SchemeErr::MaError(e)),
             Ok(Command::LocalCrud { path, op, args }) => {
+                if path == EVENT_ENVELOPE_PATH || path.starts_with(".my.event.") {
+                    return self.handle_event_envelope(&path, &op);
+                }
                 if path == UI_BRIDGE_PATH {
                     return match op {
                         DotOp::Meta(verb) => self.handle_ui_verb(&verb, &args),
@@ -303,6 +321,38 @@ impl EvalCtx {
         }
     }
 
+    /// Resolve the read-only `.my.event.*` host ABI. The envelope exists only
+    /// while `on-event` is handling a network event.
+    fn handle_event_envelope(
+        &self,
+        path: &str,
+        op: &crate::parser::command::DotOp,
+    ) -> Result<SchemeVal, SchemeErr> {
+        let leaf = match op {
+            crate::parser::command::DotOp::Get => path.strip_prefix(".my.event."),
+            _ => None,
+        };
+        let Some(leaf) = leaf else {
+            return Err(SchemeErr::MaError(EVENT_ENVELOPE_ERROR.to_string()));
+        };
+        let leaf = match leaf {
+            "from" | "to" | "message_id" => leaf,
+            _ => return Err(SchemeErr::MaError(EVENT_ENVELOPE_ERROR.to_string())),
+        };
+        let Some(event) = self.event_context.as_ref() else {
+            return Err(SchemeErr::MaError(format!(
+                "{path} is only available while handling a network event; {EVENT_ENVELOPE_ERROR}"
+            )));
+        };
+        let value = match leaf {
+            "from" => &event.from,
+            "to" => &event.to,
+            "message_id" => &event.message_id,
+            _ => unreachable!("event leaf was validated above"),
+        };
+        Ok(SchemeVal::Str(value.clone()))
+    }
+
     /// Apply one `.my.ui!verb` host ABI call.  These verbs only update
     /// ephemeral session signals; they never touch `OperatorConfig`.
     fn handle_ui_verb(&self, verb: &str, args: &[String]) -> Result<SchemeVal, SchemeErr> {
@@ -373,6 +423,7 @@ mod tests {
             EvalCtx {
                 state: AppState::new(),
                 config: RwSignal::new(OperatorConfig::default()),
+                event_context: None,
             },
         )
     }
@@ -464,6 +515,7 @@ mod tests {
         let ctx = EvalCtx {
             state: AppState::new(),
             config: RwSignal::new(cfg),
+            event_context: None,
         };
         crate::eval::apply_ctx_focus(&ctx.config.get_untracked(), &ctx.state);
 
@@ -486,6 +538,7 @@ mod tests {
         let ctx = EvalCtx {
             state: AppState::new(),
             config: RwSignal::new(cfg),
+            event_context: None,
         };
         crate::eval::apply_ctx_focus(&ctx.config.get_untracked(), &ctx.state);
 
@@ -495,5 +548,76 @@ mod tests {
             ctx.state.focus_actor.get_untracked().unwrap().prompt,
             "@ma#garden"
         );
+    }
+
+    #[test]
+    fn event_envelope_resolves_only_inside_an_event_context() {
+        let ctx = EvalCtx {
+            state: AppState::new(),
+            config: RwSignal::new(OperatorConfig::default()),
+            event_context: Some(EventContext {
+                from: "did:ma:alice#room".to_string(),
+                to: "did:ma:self".to_string(),
+                message_id: "msg-1".to_string(),
+            }),
+        };
+
+        assert!(matches!(
+            ctx.eval_dot(".my.event.from").unwrap(),
+            SchemeVal::Str(ref value) if value == "did:ma:alice#room"
+        ));
+        assert!(matches!(
+            ctx.eval_dot(".my.event.to").unwrap(),
+            SchemeVal::Str(ref value) if value == "did:ma:self"
+        ));
+        assert!(matches!(
+            ctx.eval_dot(".my.event.message_id").unwrap(),
+            SchemeVal::Str(ref value) if value == "msg-1"
+        ));
+
+        let outside = EvalCtx {
+            state: AppState::new(),
+            config: RwSignal::new(OperatorConfig::default()),
+            event_context: None,
+        };
+        for path in [".my.event.from", ".my.event.to", ".my.event.message_id"] {
+            let error = outside
+                .eval_dot(path)
+                .expect_err("event envelope is unavailable outside an event");
+            assert!(
+                error.to_string().contains("network event"),
+                "{path}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn event_envelope_rejects_writes_and_unknown_leaves() {
+        let ctx = EvalCtx {
+            state: AppState::new(),
+            config: RwSignal::new(OperatorConfig::default()),
+            event_context: Some(EventContext {
+                from: "did:ma:alice".to_string(),
+                to: "did:ma:self".to_string(),
+                message_id: "msg-1".to_string(),
+            }),
+        };
+
+        for cmd in [
+            ".my.event.from: did:ma:mallory",
+            ".my.event.to:",
+            ".my.event!place a b",
+            ".my.event.unknown",
+            ".my.event",
+        ] {
+            let error = ctx.eval_dot(cmd).expect_err("event envelope is read-only");
+            assert!(
+                error
+                    .to_string()
+                    .contains("operator's read-only event envelope ABI"),
+                "{cmd}: {error}"
+            );
+        }
+        assert!(ctx.config.get_untracked().get(".my.event.from").is_none());
     }
 }

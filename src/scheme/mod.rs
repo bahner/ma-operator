@@ -3,7 +3,7 @@ pub mod eval;
 pub mod parser;
 pub mod value;
 
-pub use eval::{Ctx, EvalCtx};
+pub use eval::{Ctx, EvalCtx, EventContext};
 pub use ma_zscheme::{Env, SchemeVal};
 
 use crate::{config::OperatorConfig, state::AppState};
@@ -61,6 +61,18 @@ pub async fn call_event(
     state: &AppState,
     config: RwSignal<OperatorConfig>,
 ) -> Result<SchemeVal, String> {
+    call_event_with_context(event, args, state, config, None).await
+}
+
+/// Invoke `on-event` with an optional network-event envelope exposed through
+/// the reserved `.my.event.*` read-only paths.
+pub(crate) async fn call_event_with_context(
+    event: &str,
+    args: Vec<SchemeVal>,
+    state: &AppState,
+    config: RwSignal<OperatorConfig>,
+    event_context: Option<EventContext>,
+) -> Result<SchemeVal, String> {
     let env = Env::extend(&get_env());
     env.define("__ma_event_args", SchemeVal::List(args));
     let expr = parser::SchemeExpr::List(vec![
@@ -71,10 +83,60 @@ pub async fn call_event(
     let ctx: Ctx = Rc::new(EvalCtx {
         state: state.clone(),
         config,
+        event_context,
     });
     ma_zscheme::eval::eval(expr, env, ctx)
         .await
         .map_err(|error| error.to_string())
+}
+
+/// Reserved map key marking an `on-event` return value as a correlated term
+/// reply.
+pub(crate) const REPLY_MARKER_KEY: &str = "__ma_reply";
+
+/// A correlated term reply requested by an `on-event` return value.
+#[derive(Debug, Clone)]
+pub(crate) enum TermReply {
+    /// Bare `:ok`, or `[":ok", value]` when a payload is present.
+    Ok(Option<SchemeVal>),
+    /// Bare `:error`, or `[":error", reason]` when a reason is present.
+    Error(Option<SchemeVal>),
+}
+
+/// Decode the reserved reply marker from an `on-event` return value.
+///
+/// Only the tagged map form requests a reply; ordinary values and maps return
+/// `None` so the event sends nothing.
+pub(crate) fn decode_reply_marker(value: &SchemeVal) -> Option<TermReply> {
+    let SchemeVal::Map(map) = value else {
+        return None;
+    };
+    match map.get(REPLY_MARKER_KEY) {
+        Some(SchemeVal::Str(tag)) if tag == ":ok" => Some(TermReply::Ok(map.get("value").cloned())),
+        Some(SchemeVal::Str(tag)) if tag == ":error" => {
+            Some(TermReply::Error(map.get("reason").cloned()))
+        }
+        _ => None,
+    }
+}
+
+impl TermReply {
+    /// Encode this reply as the CBOR term value placed on the wire.
+    pub(crate) fn to_cbor(&self) -> ciborium::Value {
+        use ciborium::Value as V;
+        match self {
+            TermReply::Ok(None) => V::Text(":ok".to_string()),
+            TermReply::Ok(Some(value)) => V::Array(vec![
+                V::Text(":ok".to_string()),
+                crate::transport::connection::scheme_val_to_cbor(value),
+            ]),
+            TermReply::Error(None) => V::Text(":error".to_string()),
+            TermReply::Error(Some(reason)) => V::Array(vec![
+                V::Text(":error".to_string()),
+                crate::transport::connection::scheme_val_to_cbor(reason),
+            ]),
+        }
+    }
 }
 
 // ── Command-line expansion ─────────────────────────────────────────────────
@@ -159,6 +221,7 @@ pub async fn expand(
     let ctx: Ctx = Rc::new(EvalCtx {
         state: state.clone(),
         config,
+        event_context: None,
     });
     let env = get_env();
     let line = parser::strip_comments(line);
@@ -312,6 +375,7 @@ pub async fn call_shorthand(
     let ctx: Ctx = Rc::new(EvalCtx {
         state: state.clone(),
         config,
+        event_context: None,
     });
     ma_zscheme::eval::eval(parser::SchemeExpr::List(call), env, ctx)
         .await
@@ -335,6 +399,7 @@ pub async fn eval_standalone(
     let ctx: Ctx = Rc::new(EvalCtx {
         state: state.clone(),
         config,
+        event_context: None,
     });
     ma_zscheme::eval::eval(expr, get_env(), ctx)
         .await
@@ -353,6 +418,7 @@ pub async fn call_content(
     let ctx: Ctx = Rc::new(EvalCtx {
         state: state.clone(),
         config,
+        event_context: None,
     });
     load_content_into_env(content, env.clone(), ctx.clone()).await?;
     eval_span(&build_call_str(verb, args), env, ctx).await
@@ -376,6 +442,7 @@ pub(crate) async fn load_content(
     let ctx: Ctx = Rc::new(EvalCtx {
         state: state.clone(),
         config,
+        event_context: None,
     });
     load_content_into_env(content, env, ctx).await
 }
@@ -565,6 +632,128 @@ mod tests {
         ))
         .expect("event handler is callable");
         assert!(matches!(value, SchemeVal::Str(ref text) if text == "(error \"must not run\")"));
+    }
+
+    #[test]
+    fn call_event_with_context_exposes_the_network_event_envelope() {
+        let _owner = Owner::new();
+        let state = AppState::new();
+        let config = RwSignal::new(OperatorConfig::new());
+        init_session_env();
+
+        block_on(load_content(
+            "(define (on-event event args) (list (#.my.event.from) (#.my.event.to) (#.my.event.message_id)))",
+            &state,
+            config,
+        ))
+        .expect("local source loads");
+
+        let value = block_on(call_event_with_context(
+            ":event",
+            Vec::new(),
+            &state,
+            config,
+            Some(EventContext {
+                from: "did:ma:alice#room".to_string(),
+                to: "did:ma:self".to_string(),
+                message_id: "msg-1".to_string(),
+            }),
+        ))
+        .expect("event handler is callable");
+
+        let SchemeVal::List(items) = value else {
+            panic!("expected a list, got {}", value.display());
+        };
+        assert_eq!(items.len(), 3);
+        assert!(matches!(&items[0], SchemeVal::Str(s) if s == "did:ma:alice#room"));
+        assert!(matches!(&items[1], SchemeVal::Str(s) if s == "did:ma:self"));
+        assert!(matches!(&items[2], SchemeVal::Str(s) if s == "msg-1"));
+    }
+
+    fn reply_map(entries: &[(&str, SchemeVal)]) -> SchemeVal {
+        SchemeVal::Map(
+            entries
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), value.clone()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn reply_marker_encodes_bare_ok_and_bare_error() {
+        let ok = reply_map(&[(REPLY_MARKER_KEY, SchemeVal::Str(":ok".to_string()))]);
+        let reply = decode_reply_marker(&ok).expect("bare ok marker");
+        assert!(matches!(reply, TermReply::Ok(None)));
+        assert_eq!(reply.to_cbor(), ciborium::Value::Text(":ok".to_string()));
+
+        let error = reply_map(&[(REPLY_MARKER_KEY, SchemeVal::Str(":error".to_string()))]);
+        let reply = decode_reply_marker(&error).expect("bare error marker");
+        assert!(matches!(reply, TermReply::Error(None)));
+        assert_eq!(reply.to_cbor(), ciborium::Value::Text(":error".to_string()));
+    }
+
+    #[test]
+    fn reply_marker_encodes_ok_payload_with_structured_value() {
+        let payload = SchemeVal::List(vec![
+            SchemeVal::Str("items".to_string()),
+            SchemeVal::Map(std::collections::BTreeMap::from([(
+                "count".to_string(),
+                SchemeVal::Int(2),
+            )])),
+        ]);
+        let value = reply_map(&[
+            (REPLY_MARKER_KEY, SchemeVal::Str(":ok".to_string())),
+            ("value", payload),
+        ]);
+
+        let reply = decode_reply_marker(&value).expect("ok marker with payload");
+        assert_eq!(
+            reply.to_cbor(),
+            ciborium::Value::Array(vec![
+                ciborium::Value::Text(":ok".to_string()),
+                ciborium::Value::Array(vec![
+                    ciborium::Value::Text("items".to_string()),
+                    ciborium::Value::Map(vec![(
+                        ciborium::Value::Text("count".to_string()),
+                        ciborium::Value::Integer(ciborium::value::Integer::from(2i64)),
+                    )]),
+                ]),
+            ])
+        );
+    }
+
+    #[test]
+    fn reply_marker_encodes_error_reason() {
+        let value = reply_map(&[
+            (REPLY_MARKER_KEY, SchemeVal::Str(":error".to_string())),
+            ("reason", SchemeVal::Str("unknown thing".to_string())),
+        ]);
+
+        let reply = decode_reply_marker(&value).expect("error marker with reason");
+        assert_eq!(
+            reply.to_cbor(),
+            ciborium::Value::Array(vec![
+                ciborium::Value::Text(":error".to_string()),
+                ciborium::Value::Text("unknown thing".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn non_marker_values_request_no_reply() {
+        let ordinary_map = reply_map(&[("value", SchemeVal::Str("hello".to_string()))]);
+        let unknown_tag = reply_map(&[(REPLY_MARKER_KEY, SchemeVal::Str(":later".to_string()))]);
+        let wrong_tag_type = reply_map(&[(REPLY_MARKER_KEY, SchemeVal::Int(1))]);
+        for value in [
+            SchemeVal::Str(":ok".to_string()),
+            SchemeVal::Nil,
+            SchemeVal::List(Vec::new()),
+            ordinary_map,
+            unknown_tag,
+            wrong_tag_type,
+        ] {
+            assert!(decode_reply_marker(&value).is_none());
+        }
     }
 
     #[test]

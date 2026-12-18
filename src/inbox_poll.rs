@@ -417,7 +417,7 @@ fn handle_client_term(
     let Some((event, args)) = decode_client_event(&term) else {
         return false;
     };
-    forward_client_event(event, args, state, config)
+    forward_client_event(event, args, incoming, state, config)
 }
 
 fn term_head(items: &[ciborium::Value]) -> Option<&str> {
@@ -427,16 +427,46 @@ fn term_head(items: &[ciborium::Value]) -> Option<&str> {
 fn forward_client_event(
     event: String,
     args: Vec<crate::scheme::SchemeVal>,
+    incoming: &IncomingMessage,
     state: &AppState,
     config: RwSignal<OperatorConfig>,
 ) -> bool {
     if !crate::scheme::has_event_handler() {
         return false;
     }
+    let event_context = crate::scheme::EventContext {
+        from: incoming.from.clone(),
+        to: incoming.to.clone(),
+        message_id: incoming.message_id.clone(),
+    };
+    let target = incoming.from.clone();
+    let reply_to_id = incoming.message_id.clone();
     let state = state.clone();
     spawn_local(async move {
-        if let Err(error) = crate::scheme::call_event(&event, args, &state, config).await {
-            state.push_error(format!("event {event}: {error}"));
+        let value = match crate::scheme::call_event_with_context(
+            &event,
+            args,
+            &state,
+            config,
+            Some(event_context),
+        )
+        .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                state.push_error(format!("event {event}: {error}"));
+                return;
+            }
+        };
+        let Some(reply) = crate::scheme::decode_reply_marker(&value) else {
+            return;
+        };
+        if let Err(error) =
+            transport::send_term_reply(&target, &reply_to_id, &reply.to_cbor()).await
+        {
+            state.push_error(format!(
+                "event {event}: failed to send reply to {target} (reply_to {reply_to_id}): {error}"
+            ));
         }
     });
     true

@@ -480,6 +480,32 @@ pub async fn send_text_reply(
     Ok(msg_id)
 }
 
+/// Send a correlated `application/vnd.ma.term` reply carrying an encoded CBOR
+/// term value. `reply_to_id` is the `Message.id` of the message being replied
+/// to. Returns the dispatched `Message.id` on success.
+pub async fn send_term_reply(
+    target_did: &str,
+    reply_to_id: &str,
+    term: &ciborium::Value,
+) -> Result<String, String> {
+    let (sender_did, signing_key) = get_session_info()?;
+    let mut body = Vec::new();
+    ciborium::ser::into_writer(term, &mut body).map_err(|e| e.to_string())?;
+    let msg = Message::new_reply(
+        &sender_did,
+        target_did,
+        MESSAGE_TYPE_MESSAGE,
+        CONTENT_TYPE_TERM,
+        &body,
+        reply_to_id,
+        &signing_key,
+    )
+    .map_err(|e| e.to_string())?;
+    let msg_id = msg.id.clone();
+    send_message_on(target_did, INBOX_PROTOCOL_ID, msg).await?;
+    Ok(msg_id)
+}
+
 /// Send a `:pong` reply to a peer that sent `:ping`.
 /// `reply_to_id` is the `Message.id` of the incoming `:ping`.
 pub async fn send_pong(target_did: &str, reply_to_id: &str) -> Result<String, String> {
