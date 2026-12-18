@@ -219,6 +219,12 @@ Select a trusted runtime by DID:
 .ma: did:ma:trustedruntime
 ```
 
+To claim a local runtime explicitly, give its `host:port` socket:
+
+```
+.ma!claim 127.0.0.1:5004
+```
+
 When the operator page itself is served from `http://localhost` or
 `http://127.0.0.1`, login makes a silent best-effort claim against the same
 origin (including its port) and reports only a successful claim. Any other

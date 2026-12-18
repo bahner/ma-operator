@@ -165,7 +165,7 @@ Makefile
 - [x] Send reply (`.my.inbox.N!reply [body]`)
 - [x] Lazy DID / CID traversal (`.my.inbox.N.sender.created_at`)
 - [x] `doc_cache` — in-memory JSON cache for traversal results
-- [x] `.ma` trusted-runtime control — select by DID, publish profile, and silently claim a local-origin runtime at login
+- [x] `.ma` trusted-runtime control — select by DID, explicitly claim a runtime socket with `.ma!claim <host:port>`, publish profile, and silently claim a local-origin runtime at login
 - [x] i18n — async FTL translation, BCP-47 language detection, per-profile `.my.i18n`
 - [x] Reactive UI language — landing page rerenders on profile switch / `.my.i18n` change
 - [x] `ma.type = "agent"` and `ma.lang` in published DID documents
@@ -681,6 +681,8 @@ document as the string field `ma.ma`.
 
 Commands:
 - `.ma: did:ma:trustedruntime` selects a bare runtime DID without network discovery.
+- `.ma!claim <host:port>` explicitly claims a local runtime at that socket (for
+  example `.ma!claim 127.0.0.1:5004`) and discovers its DID from `/status.json`.
 - `.ma` pings the selected runtime, publishes the direct `.z.*` sources and their
   DAG-CBOR manifest automatically, and stores the manifest CID in `.my.z` before
   serialising the profile. It then publishes the encrypted profile and DID

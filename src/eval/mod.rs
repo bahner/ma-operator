@@ -323,15 +323,16 @@ fn eval_control(
         }
         ".ma" => {
             let (verb, ma_args) = match op {
-                DotOp::Get if args.is_empty() => ("publish", Vec::new()),
-                DotOp::Set(value) => ("set", vec![value.trim().to_string()]),
+                DotOp::Get if args.is_empty() => ("publish".to_string(), Vec::new()),
+                DotOp::Set(value) => ("set".to_string(), vec![value.trim().to_string()]),
+                DotOp::Meta(verb) => (verb, args.to_vec()),
                 _ => {
-                    state.push_error("usage: .ma | .ma: did:ma:…");
+                    state.push_error("usage: .ma | .ma: did:ma:… | .ma!claim <host:port>");
                     return;
                 }
             };
             if let Err(e) =
-                dispatch_meta(".ma", verb, &ma_args, state, config, show_editor, on_eval)
+                dispatch_meta(".ma", &verb, &ma_args, state, config, show_editor, on_eval)
             {
                 state.push_error(e);
             }

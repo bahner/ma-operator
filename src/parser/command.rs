@@ -767,6 +767,20 @@ mod tests {
     }
 
     #[test]
+    fn parses_dot_ma_claim_as_side_effect() {
+        let cfg = OperatorConfig::new();
+
+        assert_eq!(
+            parse(".ma!claim 127.0.0.1:5004", &cfg),
+            Ok(Command::DotCommand {
+                path: ".ma".to_string(),
+                op: DotOp::Meta("claim".to_string()),
+                args: vec!["127.0.0.1:5004".to_string()],
+            })
+        );
+    }
+
+    #[test]
     fn parses_did_target_without_verb() {
         let cfg = OperatorConfig::new();
         let cmd = parse(

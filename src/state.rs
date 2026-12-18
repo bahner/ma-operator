@@ -274,6 +274,8 @@ pub enum MaOp {
     Republish { trusted_ma: String },
     /// Select a trusted runtime by bare DID.
     Set { did: String },
+    /// Claim and discover a local runtime at the given `host:port` socket.
+    Claim { socket: String },
 }
 
 // ── App state (reactive) ───────────────────────────────────────────────────

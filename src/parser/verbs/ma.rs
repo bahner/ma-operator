@@ -1,7 +1,7 @@
 use super::resolve_bare_did;
 use crate::config::OperatorConfig;
 use crate::editor::EditorContext;
-use crate::http::post_json_text_timeout;
+use crate::http::{fetch_url_text_timeout, post_json_text_timeout};
 use crate::i18n::{t, tf};
 use crate::identity::load_identity;
 use crate::state::{AppState, MaOp, PendingKind};
@@ -21,6 +21,7 @@ pub(crate) const RUNTIME_PING_TIMEOUT_MS: u32 = 15_000;
 const DEFAULT_MA_TIMEOUT_SECS: u32 = 120;
 const MA_TIMEOUT_CONFIG: &str = ".my.config.ma.timeout";
 const MA_CTX_DID: &str = ".ma.ctx.did";
+const MA_CTX_URL: &str = ".ma.ctx.url";
 
 pub(crate) fn active_ma_did(cfg: &OperatorConfig) -> Option<String> {
     cfg.get(MA_CTX_DID)
@@ -73,6 +74,15 @@ pub(super) fn handle_ma(
                 .ok_or_else(|| "usage: .ma: did:ma:trustedruntime".to_string())?;
             let did = resolve_bare_did(did, &config.get_untracked())?;
             MaOp::Set { did }
+        }
+        "claim" => {
+            let socket = args
+                .first()
+                .filter(|_| args.len() == 1)
+                .ok_or_else(|| "usage: .ma!claim <host:port>".to_string())?;
+            MaOp::Claim {
+                socket: claim_socket(socket)?,
+            }
         }
         "publish" => {
             let cfg = config.get_untracked();
@@ -129,6 +139,21 @@ async fn process_ma_op(op: MaOp, state: &AppState, config: RwSignal<OperatorConf
             queue_profile_publish(trusted_ma, config, state, None, false, false, false).await;
         }
         MaOp::Set { did } => set_trusted_runtime(&did, state, config),
+        MaOp::Claim { socket } => {
+            let Some(session) = state.session.get_untracked() else {
+                return;
+            };
+            let username = session.username;
+            let our_did = session.sender_did;
+            claim_and_discover_local_ma(
+                state.clone(),
+                config,
+                username,
+                our_did,
+                format!("http://{socket}"),
+            )
+            .await;
+        }
     }
 }
 
@@ -182,6 +207,21 @@ pub(crate) enum ClaimResult {
     OwnedByOther,
     Unavailable,
     UnexpectedStatus(u16),
+}
+
+/// Validate an explicit `host:port` socket for `.ma!claim`.
+fn claim_socket(socket: &str) -> Result<String, String> {
+    let socket = socket.trim().trim_end_matches('/');
+    let valid = socket.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty()
+            && !host.contains("://")
+            && !host.contains('/')
+            && port.parse::<u16>().is_ok_and(|port| port > 0)
+    });
+    if !valid {
+        return Err("usage: .ma!claim <host:port>".to_string());
+    }
+    Ok(socket.to_string())
 }
 
 pub(crate) async fn claim_ma(ma_base: &str, our_did: &str) -> ClaimResult {
@@ -271,11 +311,59 @@ impl ConnectMaOutcome {
     }
 }
 
+fn should_continue_after_claim(result: &ClaimResult) -> bool {
+    matches!(result, ClaimResult::Claimed | ClaimResult::AlreadyOwned)
+}
+
 fn conflict_contains_owner(body: &str, our_did: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|json| json.get("owners").and_then(|v| v.as_array()).cloned())
         .is_some_and(|owners| owners.iter().any(|owner| owner.as_str() == Some(our_did)))
+}
+
+pub(crate) async fn claim_and_discover_local_ma(
+    state: AppState,
+    config: RwSignal<OperatorConfig>,
+    username: String,
+    our_did: String,
+    ma_base: String,
+) -> ConnectMaOutcome {
+    let status_url = format!("{}/status.json", ma_base.trim_end_matches('/'));
+    state.push_system(tf("msg-ma-checking-url", &[("url", &status_url)]));
+    let claim_result = claim_ma(&ma_base, &our_did).await;
+    match &claim_result {
+        ClaimResult::Claimed => state.push_system(t("msg-local-ma-claimed")),
+        ClaimResult::AlreadyOwned => state.push_system(t("msg-local-ma-already-claimed")),
+        ClaimResult::OwnedByOther | ClaimResult::UnexpectedStatus(_) | ClaimResult::Unavailable => {
+            state.push_error(t("msg-local-ma-claim-failed"));
+        }
+    }
+    if !should_continue_after_claim(&claim_result) {
+        return ConnectMaOutcome::Unavailable { target: ma_base };
+    }
+    let did = if let Ok(did) = rediscover_ma(&ma_base, config).await {
+        did
+    } else {
+        state.push_error(tf(
+            "msg-local-ma-unreachable",
+            &[
+                ("url", &ma_base),
+                ("seconds", &(LOCAL_MA_HTTP_TIMEOUT_MS / 1_000).to_string()),
+            ],
+        ));
+        return ConnectMaOutcome::Unavailable { target: ma_base };
+    };
+    config.update(|cfg| {
+        cfg.set(MA_CTX_DID, &did);
+        cfg.delete(MA_CTX_URL);
+        cfg.set(".my.aliases.ma", &did);
+    });
+    state.push_system(tf("discover-success", &[("url", &ma_base)]));
+    state.push_system(tf("discover-did-line", &[("did", &did)]));
+    let cfg = config.get_untracked();
+    let _ = crate::config::persist_config(&username, &cfg).await;
+    ConnectMaOutcome::Ready { did }
 }
 
 pub(crate) async fn connect_trusted_ma_on_startup(
@@ -549,6 +637,87 @@ fn fail_profile_publish(
     if logout_after {
         crate::eval::perform_logout(state, config);
     }
+}
+
+pub(crate) async fn rediscover_ma(
+    ma_base: &str,
+    config: leptos::prelude::RwSignal<crate::config::OperatorConfig>,
+) -> Result<String, String> {
+    let status_url = format!("{ma_base}/status.json");
+    let json_str = fetch_url_text_timeout(&status_url, LOCAL_MA_HTTP_TIMEOUT_MS).await?;
+    let json: serde_json::Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
+
+    let did = json
+        .get("did")
+        .and_then(|v| v.as_str())
+        .filter(|s| s.starts_with("did:ma:"))
+        .ok_or_else(|| "no valid DID in status".to_string())?
+        .to_string();
+    let endpoint_id = json
+        .get("endpoint_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let ipns = json
+        .get("ipns")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let ipfs_publisher = json
+        .get("ipfs_publisher")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let ipfs_requests = json
+        .get("ipfs_requests")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let started_at = json
+        .get("started_at")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let uptime_secs = json
+        .get("uptime_secs")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let runtime_cid = json
+        .get("runtime")
+        .and_then(|v| v.get("/"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let entity_names = json
+        .get("entity_names")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+
+    config.update(|cfg| {
+        cfg.set(MA_CTX_URL, ma_base.trim_end_matches('/'));
+        cfg.set(MA_CTX_DID, &did);
+        if !endpoint_id.is_empty() {
+            cfg.set(".ma.ctx.endpoint_id", &endpoint_id);
+        }
+        if !ipns.is_empty() {
+            cfg.set(".ma.ctx.ipns", &ipns);
+        }
+        cfg.set(".ma.ctx.ipfs_publisher", ipfs_publisher.to_string());
+        cfg.set(".ma.ctx.ipfs_requests", ipfs_requests.to_string());
+        cfg.set(".ma.ctx.started_at", started_at.to_string());
+        cfg.set(".ma.ctx.uptime_secs", uptime_secs.to_string());
+        if !runtime_cid.is_empty() {
+            cfg.set(".ma.ctx.runtime", &runtime_cid);
+        }
+        if !entity_names.is_empty() {
+            cfg.set(".ma.ctx.entity_names", &entity_names);
+        }
+        cfg.set(".my.aliases.ma", &did);
+    });
+    Ok(did)
 }
 
 fn handle_ma_live(
@@ -857,6 +1026,88 @@ mod tests {
                 trusted_ma: "did:ma:trusted".to_string()
             }]
         );
+    }
+
+    #[test]
+    fn claim_socket_accepts_host_and_port() {
+        assert_eq!(
+            claim_socket("127.0.0.1:5004").unwrap(),
+            "127.0.0.1:5004".to_string()
+        );
+        assert_eq!(
+            claim_socket("localhost:5004").unwrap(),
+            "localhost:5004".to_string()
+        );
+        assert_eq!(
+            claim_socket("[::1]:5004").unwrap(),
+            "[::1]:5004".to_string()
+        );
+    }
+
+    #[test]
+    fn claim_socket_rejects_invalid_sockets() {
+        assert!(claim_socket("localhost").is_err());
+        assert!(claim_socket("http://localhost:5004").is_err());
+        assert!(claim_socket("localhost:not-a-port").is_err());
+        assert!(claim_socket("localhost:0").is_err());
+        assert!(claim_socket(":5004").is_err());
+    }
+
+    #[test]
+    fn claim_requires_ownership_before_discovery() {
+        assert!(should_continue_after_claim(&ClaimResult::Claimed));
+        assert!(should_continue_after_claim(&ClaimResult::AlreadyOwned));
+        assert!(!should_continue_after_claim(&ClaimResult::OwnedByOther));
+        assert!(!should_continue_after_claim(
+            &ClaimResult::UnexpectedStatus(500)
+        ));
+        assert!(!should_continue_after_claim(&ClaimResult::Unavailable));
+    }
+
+    #[test]
+    fn handle_ma_claim_enqueues_socket() {
+        let state = logged_in_state();
+        let config = RwSignal::new(OperatorConfig::default());
+        let show_editor = RwSignal::new(None);
+        let on_eval = Callback::new(|_: String| ());
+
+        assert!(handle_ma(
+            ".ma",
+            "claim",
+            &["127.0.0.1:5004".to_string()],
+            &state,
+            config,
+            show_editor,
+            on_eval,
+        )
+        .is_ok());
+        assert_eq!(
+            drain_ma_queue(&state),
+            vec![MaOp::Claim {
+                socket: "127.0.0.1:5004".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn handle_ma_claim_rejects_missing_or_invalid_socket() {
+        let state = logged_in_state();
+        let config = RwSignal::new(OperatorConfig::default());
+        let show_editor = RwSignal::new(None);
+        let on_eval = Callback::new(|_: String| ());
+
+        assert!(handle_ma(".ma", "claim", &[], &state, config, show_editor, on_eval).is_err());
+        assert!(handle_ma(
+            ".ma",
+            "claim",
+            &["not-a-socket".to_string()],
+            &state,
+            config,
+            show_editor,
+            on_eval,
+        )
+        .is_err());
+        assert_eq!(drain_ma_queue(&state).len(), 0);
     }
 
     #[test]
