@@ -467,9 +467,10 @@ Consequences:
   the same input semantics apply at startup (no special `.z.scheme!eval`
   step).
 
-All stored eval sources are required to end with a trailing newline (`\n`).
-Treat missing trailing newline as invalid source data, because it can cause the
-final logical line to be dropped or delayed by line-oriented tooling.
+All stored eval sources must have a newline after their final content line
+(`\n`). Trailing blank whitespace after that newline is harmless; a missing
+trailing newline is invalid source data, because it can cause the final
+logical line to be dropped or delayed by line-oriented tooling.
 
 ### Session environment
 

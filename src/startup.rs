@@ -153,7 +153,12 @@ fn validate_z_source(path: &str, source: String) -> Result<String, String> {
         if source.trim().is_empty() {
             return Err("z scheme source is empty".to_string());
         }
-        if !source.ends_with('\n') {
+        // Trailing whitespace after the final newline is harmless: it becomes
+        // a blank line the line-oriented dispatcher ignores. The last content
+        // line must still be newline-terminated.
+        let without_trailing_blanks =
+            source.trim_end_matches(|c: char| c.is_whitespace() && c != '\n');
+        if !without_trailing_blanks.ends_with('\n') {
             return Err("z scheme source must end with a newline".to_string());
         }
     }
@@ -613,9 +618,18 @@ mod tests {
     fn z_manifest_scheme_source_must_be_non_empty_and_line_complete() {
         assert!(validate_z_source(".z.scheme", String::new()).is_err());
         assert!(validate_z_source(".z.scheme", "(define x 1)".to_string()).is_err());
+        assert!(validate_z_source(".z.scheme", "(define x 1)  ".to_string()).is_err());
         assert_eq!(
             validate_z_source(".z.scheme", "(define x 1)\n".to_string()).unwrap(),
             "(define x 1)\n"
+        );
+        assert_eq!(
+            validate_z_source(".z.scheme", "(define x 1)\n  ".to_string()).unwrap(),
+            "(define x 1)\n  "
+        );
+        assert_eq!(
+            validate_z_source(".z.scheme", "(define x 1)  \n".to_string()).unwrap(),
+            "(define x 1)  \n"
         );
         assert_eq!(
             validate_z_source(".z.example", "notes".to_string()).unwrap(),
